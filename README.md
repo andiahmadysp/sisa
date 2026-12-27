@@ -106,11 +106,17 @@ SISA_DEFAULT_SERVER_URL="https://sisa.example.com" \
 
 ---
 
-## Self-Hosting (Docker Compose + Caddy)
+## Self-Hosting
+
+### Standalone VPS (Docker Compose + Caddy)
 
 ```bash
 SISA_DOMAIN=sisa.example.com docker compose up -d --build
 ```
+
+### Shared-VPS Staging Auto-Deploy (`dev` branch)
+
+Pushing to `dev` runs `.github/workflows/deploy-staging.yml` (Rust checks → GHCR image → SSH deploy to `/opt/sisa` using `compose.staging.yaml` with a one-shot `migrate` service). Copy `.env.example` to `/opt/sisa/.env`, configure the `staging` GitHub environment secrets (`STAGING_HOST`, `STAGING_USER`, `STAGING_SSH_KEY`), and route your Sisa subdomain from your existing Caddy reverse proxy to `http://sisa:8080` (no host ports `80`/`443` are bound by `compose.staging.yaml`).
 
 Nightly online SQLite backup (with integrity check & 30-day retention):
 

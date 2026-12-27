@@ -1,0 +1,149 @@
+name: Deploy Staging
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  build:
+    needs: [rust]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      sisa_image: ${{ steps.meta.outputs.sisa_image }}
+    steps:
+      - name: Resolve target metadata
+        id: meta
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${TARGET_SHA:0:12}"
+          echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
+          echo "sisa_image=ghcr.io/${OWNER}/sisa:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/sisa:staging
+            ${{ steps.meta.outputs.sisa_image }}
+          cache-from: type=gha,scope=sisa-server
+          cache-to: type=gha,mode=max,scope=sisa-server
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            compose.staging.yaml
+            deploy
+
+      - name: Sync staging files and deploy via SSH
+        env:
+          SSH_HOST: ${{ secrets.STAGING_HOST }}
+          SSH_USER: ${{ secrets.STAGING_USER }}
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SISA_IMAGE: ${{ needs.build.outputs.sisa_image }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          SSH_HOST=$(printf '%s' "$SSH_HOST" | tr -d '[:space:]')
+          SSH_USER=$(printf '%s' "$SSH_USER" | tr -d '[:space:]')
+          if [[ -z "$SSH_HOST" || -z "$SSH_USER" || -z "$SSH_KEY" ]]; then
+            echo "::error::Missing STAGING_HOST, STAGING_USER, or STAGING_SSH_KEY secret in the staging environment."
+            exit 1
+          fi
+
+          KEY_FILE=$(mktemp)
+          KNOWN_HOSTS=$(mktemp)
+          trap 'rm -f "$KEY_FILE" "$KNOWN_HOSTS"' EXIT
+
+          printf '%s\n' "${SSH_KEY//$'\r'/}" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          if ! ssh-keyscan -T 10 -H "$SSH_HOST" > "$KNOWN_HOSTS"; then
+            echo "::error::ssh-keyscan failed for STAGING_HOST on port 22. Check that STAGING_HOST is a bare IP/domain and firewall allows TCP port 22."
+            exit 1
+          fi
+          if [[ ! -s "$KNOWN_HOSTS" ]]; then
+            echo "::error::ssh-keyscan returned no SSH host keys for STAGING_HOST."
+            exit 1
+          fi
+
+          SSH_OPTS=(
+            -i "$KEY_FILE"
+            -o "UserKnownHostsFile=$KNOWN_HOSTS"
+            -o "StrictHostKeyChecking=yes"
+            -o "BatchMode=yes"
+            -o "ConnectTimeout=15"
+          )
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p /opt/sisa/deploy"
+          scp "${SSH_OPTS[@]}" compose.staging.yaml "${SSH_USER}@${SSH_HOST}:/opt/sisa/compose.staging.yaml"
+          scp "${SSH_OPTS[@]}" deploy/backup.sh deploy/restore.sh "${SSH_USER}@${SSH_HOST}:/opt/sisa/deploy/"
+
+          printf '%s' "$GHCR_TOKEN" | ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
+            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" bash -s -- "$SISA_IMAGE" <<'REMOTE'
+          set -euo pipefail
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          export SISA_IMAGE="$1"
+          cd /opt/sisa
+          if [[ ! -f .env ]]; then
+            echo "Missing /opt/sisa/.env — copy .env.example to /opt/sisa/.env first." >&2
+            exit 1
+          fi
+          chmod +x deploy/backup.sh deploy/restore.sh
+          docker compose -f compose.staging.yaml pull
+          docker compose -f compose.staging.yaml up -d --remove-orphans
+          docker compose -f compose.staging.yaml ps
+          docker image prune -f
+          REMOTE

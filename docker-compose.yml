@@ -1,6 +1,6 @@
 services:
   sisa:
-    image: ${SISA_IMAGE:-ghcr.io/owner/sisa:latest}
+    image: ${SISA_IMAGE:-ghcr.io/andiahmadysp/sisa:latest}
     build: .
     restart: unless-stopped
     environment:

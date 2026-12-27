@@ -25,6 +25,7 @@
 *export*.csv
 .env
 .env.*
+!.env.example
 *.jks
 *.keystore
 signing.properties

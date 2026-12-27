@@ -1,0 +1,41 @@
+# Staging stack powered by prebuilt GHCR images (built by GitHub Actions on `dev`).
+# Shares the same VPS and Caddy reverse proxy as sela — binds NO host ports 80/443.
+# Route your Sisa subdomain from sela's Caddyfile to `http://sisa:8080`.
+name: sisa-staging
+
+services:
+  migrate:
+    image: ${SISA_IMAGE:-ghcr.io/andiahmadysp/sisa:staging}
+    command: ["sisa_server", "migrate"]
+    env_file: .env
+    volumes:
+      - sisa-data:/data
+    restart: "no"
+
+  sisa:
+    image: ${SISA_IMAGE:-ghcr.io/andiahmadysp/sisa:staging}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - sisa-data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      default:
+      proxy:
+        aliases:
+          - sisa
+
+volumes:
+  sisa-data:
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-sela-staging_default}
