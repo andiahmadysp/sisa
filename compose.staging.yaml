@@ -1,6 +1,5 @@
-# Staging stack powered by prebuilt GHCR images (built by GitHub Actions on `dev`).
-# Shares the same VPS and Caddy reverse proxy as sela — binds NO host ports 80/443.
-# Route your Sisa subdomain from sela's Caddyfile to `http://sisa:8080`.
+# Standalone staging stack powered by prebuilt GHCR images (built by GitHub Actions on `dev`).
+# Runs SQLite migration once, starts sisa_server privately, and serves auto-HTTPS via Caddy on 80/443.
 name: sisa-staging
 
 services:
@@ -26,16 +25,25 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-    networks:
-      default:
-      proxy:
-        aliases:
-          - sisa
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      sisa:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SISA_DOMAIN: ${SISA_DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
 
 volumes:
   sisa-data:
-
-networks:
-  proxy:
-    external: true
-    name: ${PROXY_NETWORK:-sela-staging_default}
+  caddy-data:
+  caddy-config:

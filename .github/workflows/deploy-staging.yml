@@ -80,6 +80,7 @@ jobs:
         with:
           sparse-checkout: |
             compose.staging.yaml
+            Caddyfile
             deploy
 
       - name: Sync staging files and deploy via SSH
@@ -126,7 +127,7 @@ jobs:
           )
 
           ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p /opt/sisa/deploy"
-          scp "${SSH_OPTS[@]}" compose.staging.yaml "${SSH_USER}@${SSH_HOST}:/opt/sisa/compose.staging.yaml"
+          scp "${SSH_OPTS[@]}" compose.staging.yaml Caddyfile "${SSH_USER}@${SSH_HOST}:/opt/sisa/"
           scp "${SSH_OPTS[@]}" deploy/backup.sh deploy/restore.sh "${SSH_USER}@${SSH_HOST}:/opt/sisa/deploy/"
 
           printf '%s' "$GHCR_TOKEN" | ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \

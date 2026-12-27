@@ -1,4 +1,4 @@
-{$SISA_DOMAIN:localhost} {
+{$SISA_DOMAIN::80} {
     encode gzip
 
     header {
