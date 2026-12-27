@@ -1,0 +1,111 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use reqwest::blocking::Client;
+use serde::Serialize;
+
+use crate::models::{AuthSession, ReleaseInfo, SyncPayload, SyncResponse};
+use crate::money::SisaError;
+
+#[derive(Serialize)]
+struct LoginRequest<'a> {
+    username: &'a str,
+    password: &'a str,
+}
+
+static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn shared_client() -> Result<&'static Client, SisaError> {
+    if let Some(client) = HTTP_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("sisa-android/0.1.0")
+        .build()
+        .map_err(|e| SisaError::Network(e.to_string()))?;
+    Ok(HTTP_CLIENT.get_or_init(|| client))
+}
+
+fn endpoint(base_url: &str, path: &str) -> String {
+    format!("{}{}", base_url.trim_end_matches('/'), path)
+}
+
+pub fn login(base_url: &str, username: &str, password: &str) -> Result<AuthSession, SisaError> {
+    let client = shared_client()?;
+    let resp = client
+        .post(endpoint(base_url, "/auth/login"))
+        .json(&LoginRequest { username, password })
+        .send()
+        .map_err(|e| SisaError::Network(e.to_string()))?;
+
+    match resp.status() {
+        StatusCode::OK => resp
+            .json::<AuthSession>()
+            .map_err(|e| SisaError::Network(e.to_string())),
+        StatusCode::UNAUTHORIZED => Err(SisaError::Unauthorized(
+            "Invalid username or password".to_string(),
+        )),
+        StatusCode::TOO_MANY_REQUESTS => Err(SisaError::Unauthorized(
+            "Too many attempts. Try again in 15 minutes.".to_string(),
+        )),
+        code => Err(SisaError::Server(format!("Login failed ({code})"))),
+    }
+}
+
+pub fn logout(base_url: &str, token: &str) -> Result<(), SisaError> {
+    let client = shared_client()?;
+    let resp = client
+        .post(endpoint(base_url, "/auth/logout"))
+        .bearer_auth(token)
+        .send()
+        .map_err(|e| SisaError::Network(e.to_string()))?;
+    if resp.status().is_success() || resp.status() == StatusCode::UNAUTHORIZED {
+        Ok(())
+    } else {
+        Err(SisaError::Server(format!(
+            "Logout failed ({})",
+            resp.status()
+        )))
+    }
+}
+
+/// Pure network POST executed WITHOUT holding the SQLite mutex (fixes reviewer finding #1).
+pub fn push_sync_payload(
+    base_url: &str,
+    token: &str,
+    payload: &SyncPayload,
+) -> Result<SyncResponse, SisaError> {
+    let client = shared_client()?;
+    let resp = client
+        .post(endpoint(base_url, "/sync"))
+        .bearer_auth(token)
+        .json(payload)
+        .send()
+        .map_err(|e| SisaError::Network(e.to_string()))?;
+
+    match resp.status() {
+        StatusCode::OK => resp
+            .json::<SyncResponse>()
+            .map_err(|e| SisaError::Network(e.to_string())),
+        StatusCode::UNAUTHORIZED => Err(SisaError::Unauthorized("Session expired".to_string())),
+        code => Err(SisaError::Server(format!("Sync failed ({code})"))),
+    }
+}
+
+pub fn fetch_latest_release(base_url: &str) -> Result<ReleaseInfo, SisaError> {
+    let client = shared_client()?;
+    let resp = client
+        .get(endpoint(base_url, "/releases/latest"))
+        .send()
+        .map_err(|e| SisaError::Network(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(SisaError::Server(format!(
+            "Release check failed ({})",
+            resp.status()
+        )));
+    }
+    resp.json::<ReleaseInfo>()
+        .map_err(|e| SisaError::Network(e.to_string()))
+}

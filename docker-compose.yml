@@ -1,0 +1,41 @@
+services:
+  sisa:
+    image: ${SISA_IMAGE:-ghcr.io/owner/sisa:latest}
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: sqlite:///data/sisa.db
+      BIND_ADDR: 0.0.0.0:8080
+      RUST_LOG: info
+      SISA_LATEST_VERSION: ${SISA_LATEST_VERSION:-0.1.0}
+      SISA_LATEST_VERSION_CODE: ${SISA_LATEST_VERSION_CODE:-1}
+      SISA_LATEST_APK_URL: ${SISA_LATEST_APK_URL:-}
+      SISA_LATEST_NOTES: ${SISA_LATEST_NOTES:-Initial release}
+    volumes:
+      - sisa-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      sisa:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SISA_DOMAIN: ${SISA_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  sisa-data:
+  caddy-data:
+  caddy-config:

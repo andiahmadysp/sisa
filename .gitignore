@@ -1,0 +1,36 @@
+# Dependencies & build outputs
+/target/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android/app/src/main/java/uniffi/
+*.iml
+.idea/
+.gradle/
+.DS_Store
+
+# Sensitive financial data, exports, databases, secrets (PRD 12.5)
+/docs/expense_history.sql
+*.sql.bak
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*export*.csv
+.env
+.env.*
+*.jks
+*.keystore
+signing.properties
+
+# Local backups, logs & tooling state
+/backups/
+*.log
+/.kit/
+/TODO.md

@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sisa screens</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/bricolage-grotesque@6/opsz.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/plus-jakarta-sans@6/index.css">
+<style>
+:root {
+  --scale: 1;
+  --display: "Bricolage Grotesque Variable", "Bricolage Grotesque", sans-serif;
+  --page: #e4ebe9;
+  --paper: #f4f7f6;
+  --card: #ffffff;
+  --ink: #14211e;
+  --muted: #56655f;
+  --line: #dde7e3;
+  --primary: #12604f;
+  --on-primary: #ffffff;
+  --bar: #7a958d;
+  --bar-ok: #12806a;
+  --bar-low: #a86e00;
+  --over: #c8362a;
+  --toast: #17352e;
+  --keys: #dde5e2;
+  --key: #ffffff;
+  --tank-ok: #e3f3ee;
+  --water-ok: #ace1ce;
+  --text-ok: #0b3b31;
+  --soft-ok: #35594f;
+  --icon-ok: #12806a;
+  --tank-low: #fdf2da;
+  --water-low: #ffd98f;
+  --text-low: #4a3300;
+  --soft-low: #6e5212;
+  --icon-low: #a86e00;
+  --tank-over: #fbe7e3;
+  --text-over: #7a1f17;
+  --soft-over: #8e4038;
+  --icon-over: #c8362a;
+}
+body.dark {
+  --page: #080c0b;
+  --paper: #0e1413;
+  --card: #1a2321;
+  --ink: #e6efec;
+  --muted: #a9b8b3;
+  --line: #2c3a36;
+  --primary: #5ccba8;
+  --on-primary: #06231c;
+  --bar: #58706a;
+  --bar-ok: #5ccba8;
+  --bar-low: #e8b04a;
+  --over: #ff8a7c;
+  --toast: #2a3d37;
+  --keys: #141b19;
+  --key: #2a3532;
+  --tank-ok: #12302a;
+  --water-ok: #1f5c4b;
+  --text-ok: #e6efec;
+  --soft-ok: #b4cfc6;
+  --icon-ok: #5cd9b4;
+  --tank-low: #2f2712;
+  --water-low: #6b5014;
+  --text-low: #fff0cc;
+  --soft-low: #e5cf97;
+  --icon-low: #ffc75a;
+  --tank-over: #3a1c18;
+  --text-over: #ffdad5;
+  --soft-over: #f0b4ac;
+  --icon-over: #ff8a7c;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 500 16px/1.5 "Plus Jakarta Sans Variable", "Plus Jakarta Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+button, input { font: inherit; color: inherit; }
+button { border: 0; padding: 0; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:active { transform: scale(.97); }
+button:focus-visible, input:focus-visible { outline: 3px solid #2e90fa; outline-offset: 2px; }
+.page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; max-width: 1260px; margin: 0 auto; padding: 24px 16px 8px; }
+.page-head h1 { margin: 0; font: 800 32px/1.2 var(--display); }
+.page-head p { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
+.theme { height: 44px; padding: 0 18px; border-radius: 16px; background: var(--card); font-size: 14px; font-weight: 700; }
+#gallery { display: flex; flex-wrap: wrap; justify-content: center; gap: 32px 24px; padding: 16px 12px 48px; }
+figure { margin: 0; }
+figcaption { margin: 0 4px 8px; font-weight: 700; }
+.phone { position: relative; width: 390px; height: 844px; overflow: hidden; border-radius: 36px; background: var(--paper); zoom: var(--scale); box-shadow: 0 12px 36px rgba(8, 40, 32, .12); }
+.screen { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.topbar { flex: none; display: flex; align-items: center; gap: 12px; height: 60px; padding: 12px 16px 0; }
+.topbar h2 { flex: 1; margin: 0; padding-left: 8px; font-size: 18px; }
+.icon-button { width: 48px; height: 48px; flex: none; display: grid; place-items: center; border-radius: 18px; background: var(--card); }
+.content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 0; }
+.scroll { overflow-y: auto; padding-bottom: 16px; }
+.card { flex: none; border-radius: 32px; padding: 18px 20px 16px; background: var(--card); }
+.card h3 { margin: 0 0 8px; font: 700 18px/24px var(--display); }
+.card-head { display: flex; justify-content: space-between; align-items: center; }
+.link { height: 32px; font-size: 13px; font-weight: 700; color: var(--bar-ok); }
+.hero { position: relative; flex: none; height: 360px; overflow: hidden; border-radius: 36px; background: var(--tank); color: var(--text); transition: background .4s ease, height .3s ease; }
+[data-mood="ok"] { --tank: var(--tank-ok); --water: var(--water-ok); --text: var(--text-ok); --soft: var(--soft-ok); --icon: var(--icon-ok); }
+[data-mood="low"] { --tank: var(--tank-low); --water: var(--water-low); --text: var(--text-low); --soft: var(--soft-low); --icon: var(--icon-low); }
+[data-mood="over"] { --tank: var(--tank-over); --water: transparent; --text: var(--text-over); --soft: var(--soft-over); --icon: var(--icon-over); }
+.liquid { position: absolute; left: 0; right: 0; bottom: 0; transition: height .8s cubic-bezier(.34, 1.35, .64, 1); }
+.waves { position: absolute; left: 0; right: 0; top: -12px; height: 24px; transition: transform .3s ease; }
+.waves svg { position: absolute; left: 0; top: 0; fill: var(--water); animation: drift 4.5s linear infinite; }
+.waves .back { top: -5px; opacity: .55; animation: drift 7s linear infinite reverse; }
+.fill { position: absolute; left: 0; right: 0; top: 11px; bottom: 0; background: var(--water); }
+.dry { position: absolute; left: 0; bottom: 20px; fill: none; stroke: var(--over); stroke-width: 2; stroke-dasharray: 6 8; opacity: .35; animation: drift 9s linear infinite; }
+.hero-body { position: relative; padding: 24px 24px 0; }
+.hero-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hero-label { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.hero-label svg { color: var(--icon); }
+.hero-note { font-size: 13px; color: var(--soft); }
+.hero-value { margin-top: 6px; white-space: nowrap; font: 800 68px/76px var(--display); letter-spacing: -1.5px; }
+.hero-sub { font-size: 15px; line-height: 22px; color: var(--soft); }
+.hero.compact { height: 212px; }
+.hero.compact .hero-value { font-size: 56px; line-height: 68px; }
+.gap { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 18px; border-radius: 24px; background: var(--tank-low); color: var(--text-low); font-size: 13px; line-height: 18px; }
+.gap span { flex: 1; font-weight: 700; }
+.gap button { height: 44px; padding: 0 12px; border-radius: 16px; background: var(--card); color: var(--ink); font-weight: 700; white-space: nowrap; }
+.month-link { width: 100%; min-height: 32px; display: flex; align-items: center; justify-content: space-between; text-align: left; }
+.month-link b { margin-right: 8px; font: 700 24px var(--display); }
+.month-link small { font-size: 14px; color: var(--muted); }
+.progress { height: 10px; margin-top: 8px; overflow: hidden; border-radius: 5px; background: var(--line); }
+.progress i { display: block; height: 10px; border-radius: 5px; background: var(--bar-ok); transition: width .6s ease; }
+.chart { position: relative; height: 112px; margin-top: 20px; padding-right: 34px; }
+.limit { position: absolute; left: 0; right: 0; height: 0; display: flex; align-items: center; gap: 4px; }
+.limit span { flex: 1; border-top: 2px dashed var(--line); }
+.limit small { width: 30px; text-align: right; font-size: 11px; color: var(--muted); }
+.bars, .days { display: grid; grid-template-columns: repeat(7, 1fr); }
+.bars { position: relative; height: 112px; }
+.bar { position: relative; height: 112px; }
+.bar i { position: absolute; bottom: 0; left: 50%; width: 26px; margin-left: -13px; border-radius: 10px 10px 4px 4px; background: var(--bar); transition: height .6s cubic-bezier(.34, 1.35, .64, 1); }
+.bar i.ok { background: var(--bar-ok); }
+.bar i.low { background: var(--bar-low); }
+.bar i.over { background: var(--over); }
+.bar i.missing { border: 2px dashed var(--bar); background: transparent; }
+.bar em { position: absolute; left: 50%; width: 32px; height: 4px; margin-left: -16px; transform: rotate(-14deg); background: var(--card); }
+.bar b { position: absolute; left: -6px; right: -6px; text-align: center; font-size: 11px; line-height: 14px; }
+.days { padding-right: 34px; margin-top: 6px; text-align: center; font-size: 11px; line-height: 16px; color: var(--muted); }
+.days .today { color: var(--ink); font-weight: 700; }
+.dock { flex: none; display: flex; flex-direction: column; gap: 10px; margin-top: auto; padding: 0 16px 16px; }
+.preview { min-height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 8px; font-size: 15px; }
+.preview span:nth-child(2) { flex: 1; min-width: 0; }
+.preview b { font: 700 22px var(--display); }
+.tile { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 14px; }
+.chips { display: flex; gap: 8px; }
+.chip { height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 8px; border-radius: 16px; background: var(--card); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.chip .tile { width: 28px; height: 28px; border-radius: 10px; }
+.inputbar { display: flex; gap: 10px; }
+.field { flex: 1; min-width: 0; height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 20px; border-radius: 24px; background: var(--card); }
+.field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; caret-color: var(--bar-ok); }
+.field input::placeholder { color: var(--muted); }
+.field.failed input::placeholder { color: var(--ink); }
+.equalizer { height: 32px; display: flex; align-items: center; gap: 3px; }
+.equalizer i { width: 5px; border-radius: 3px; background: var(--bar-ok); animation: pulse .8s ease-in-out infinite; }
+.action { width: 64px; height: 64px; flex: none; display: grid; place-items: center; border-radius: 24px; background: var(--primary); color: var(--on-primary); }
+.keyboard { flex: none; display: grid; gap: 8px; padding: 10px 4px 6px; background: var(--keys); }
+.keyboard div { display: flex; justify-content: center; gap: 5px; }
+.keyboard span { flex: 1; height: 40px; display: grid; place-items: center; border-radius: 8px; background: var(--key); font-size: 18px; }
+.keyboard .wide { flex: 1.4; font-size: 14px; }
+.keyboard .space { flex: 5; }
+.keyboard button { height: 30px; display: grid; place-items: center; color: var(--muted); }
+.toast { position: absolute; left: 16px; right: 16px; bottom: 92px; display: flex; align-items: center; border-radius: 26px; background: var(--toast); color: #ffffff; box-shadow: 0 12px 28px rgba(8, 40, 32, .25); animation: pop .35s cubic-bezier(.34, 1.45, .64, 1); }
+.toast.low-toast { bottom: 16px; }
+.toast-main { flex: 1; min-width: 0; min-height: 76px; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 14px; text-align: left; }
+.toast-main .tile { width: 48px; height: 48px; border-radius: 18px; }
+.toast-main strong { display: block; line-height: 24px; }
+.toast-main small { display: block; font-size: 12px; line-height: 18px; color: #b5cbc4; }
+.undo { height: 48px; margin-right: 8px; padding: 0 16px; font-size: 14px; font-weight: 700; color: #86e3c5; }
+.picker { position: absolute; left: 16px; right: 16px; bottom: 182px; display: flex; flex-wrap: wrap; gap: 8px; padding: 16px; border-radius: 28px; background: var(--card); box-shadow: 0 0 0 1000px rgba(8, 24, 20, .35); animation: pop .25s ease-out; }
+.category { height: 44px; padding: 0 14px; border-radius: 16px; font-size: 13px; font-weight: 600; }
+.category.selected, .pill.selected { background: var(--primary) !important; color: var(--on-primary) !important; }
+.row { width: 100%; min-height: 52px; display: flex; align-items: center; gap: 12px; text-align: left; }
+.row .tile { width: 36px; height: 36px; border-radius: 13px; }
+.row .grow { flex: 1; min-width: 0; }
+.row strong { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+.row small { display: block; font-size: 12px; line-height: 16px; color: var(--muted); }
+.row b { font-size: 14px; }
+.row .share { display: flex; justify-content: space-between; font-size: 14px; line-height: 20px; }
+.meter { height: 8px; margin-top: 4px; border-radius: 4px; background: var(--line); }
+.meter i { display: block; height: 8px; border-radius: 4px; background: var(--bar-ok); }
+.search { flex: none; height: 52px; padding: 0 20px; border: 0; border-radius: 20px; background: var(--card); }
+.segmented { flex: none; display: flex; gap: 4px; padding: 4px; border-radius: 20px; background: var(--line); }
+.segmented button { flex: 1; height: 40px; border-radius: 16px; font-size: 14px; font-weight: 700; }
+.segmented button.selected { background: var(--card); }
+.day-head { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.empty { padding: 24px 8px; text-align: center; color: var(--muted); }
+.setting { min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.setting strong { display: block; font-weight: 700; }
+.setting small { display: block; font-size: 12px; color: var(--muted); }
+.money-input { width: 132px; height: 44px; padding: 0 12px; border: 0; border-radius: 14px; background: var(--paper); text-align: right; font-weight: 700; }
+.setting .segmented { width: 168px; }
+.switch { width: 56px; height: 32px; flex: none; padding: 4px; border-radius: 16px; background: var(--line); }
+.switch i { display: block; width: 24px; height: 24px; border-radius: 12px; background: var(--card); transition: transform .2s ease; }
+.switch[aria-pressed="true"] { background: var(--primary); }
+.switch[aria-pressed="true"] i { transform: translateX(24px); }
+.signout { flex: none; height: 52px; border-radius: 20px; font-weight: 700; color: var(--over); }
+.login { justify-content: center; gap: 12px; padding: 32px 24px; }
+.drop { position: relative; width: 112px; height: 112px; overflow: hidden; border-radius: 36px; background: var(--tank-ok); }
+.drop .liquid { height: 56px; }
+.drop .waves svg { fill: var(--water-ok); }
+.drop .fill { background: var(--water-ok); }
+.login h2 { margin: 12px 0 0; font: 800 48px/1.1 var(--display); }
+.login p { margin: 0 0 12px; color: var(--muted); }
+.login label { display: grid; gap: 4px; font-size: 13px; font-weight: 700; }
+.login input { height: 56px; padding: 0 18px; border: 0; border-radius: 20px; background: var(--card); font-size: 16px; }
+.primary { height: 56px; flex: none; border-radius: 20px; background: var(--primary); color: var(--on-primary); font-weight: 700; }
+.backdrop { position: absolute; inset: 0; display: flex; align-items: flex-end; background: rgba(8, 24, 20, .45); }
+.sheet { width: 100%; display: flex; flex-direction: column; gap: 12px; padding: 12px 20px 24px; border-radius: 32px 32px 0 0; background: var(--card); animation: rise .3s ease-out; }
+.handle { width: 40px; height: 5px; margin: 0 auto; border-radius: 3px; background: var(--line); }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; }
+.sheet h3 { margin: 0; font: 700 20px var(--display); }
+.sheet input { width: 100%; height: 52px; padding: 0 16px; border: 0; border-radius: 16px; background: var(--paper); }
+.sheet input.amount { height: 72px; font: 800 36px var(--display); }
+.sheet .wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill { height: 40px; padding: 0 14px; border-radius: 14px; background: var(--paper); font-size: 13px; font-weight: 600; }
+.sheet-actions { display: flex; gap: 12px; }
+.sheet-actions .primary { flex: 1; }
+.delete { height: 56px; padding: 0 20px; border-radius: 20px; font-weight: 700; color: var(--over); }
+@keyframes drift { to { transform: translateX(-358px); } }
+@keyframes pulse { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+@keyframes pop { from { transform: translateY(12px); opacity: 0; } }
+@keyframes rise { from { transform: translateY(40px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="page-head">
+  <div>
+    <h1>Sisa screens</h1>
+    <p>Every screen is clickable. Numbers are sample data.</p>
+  </div>
+  <button type="button" class="theme">Dark mode</button>
+</header>
+<main id="gallery"></main>
+
+<template id="phone-template">
+  <div class="phone">
+    <section class="screen" data-screen="login">
+      <div class="content login">
+        <div class="drop">
+          <div class="liquid"><div class="waves" data-waves></div><div class="fill"></div></div>
+        </div>
+        <h2>Sisa</h2>
+        <p>See what is left before you spend it.</p>
+        <label>Username<input type="text" value="andi" autocomplete="off"></label>
+        <label>Password<input type="password" autocomplete="off"></label>
+        <button type="button" class="primary" data-go="home">Sign in</button>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="home">
+      <header class="topbar">
+        <h2>Thursday, 17 Dec</h2>
+        <button type="button" class="icon-button" data-go="settings" aria-label="Settings" data-icon="Sliders"></button>
+      </header>
+      <div class="content">
+        <div class="hero" data-bind="hero" data-mood="ok">
+          <div class="liquid" data-bind="liquid"><div class="waves" data-waves data-bind="waves"></div><div class="fill"></div></div>
+          <svg class="dry" data-bind="dry" width="716" height="24" viewBox="0 0 716 24" aria-hidden="true"><path d="M0 12 Q44.75 0 89.5 12 T179 12 T268.5 12 T358 12 T447.5 12 T537 12 T626.5 12 T716 12"></path></svg>
+          <div class="hero-body">
+            <div class="hero-head">
+              <div class="hero-label"><span data-bind="heroIcon"></span><span data-bind="label"></span></div>
+              <div class="hero-note">15 days left</div>
+            </div>
+            <div class="hero-value" data-bind="value"></div>
+            <div class="hero-sub" data-bind="sub"></div>
+          </div>
+        </div>
+        <div class="gap" data-bind="gap">
+          <span data-bind="gapText"></span>
+          <button type="button" data-action="nothing">Nothing spent</button>
+          <button type="button" data-action="estimate">Estimate</button>
+        </div>
+        <div class="card" data-bind="monthCard">
+          <button type="button" class="month-link" data-go="month">
+            <span><b data-bind="monthLeft"></b><small>left this month</small></span>
+            <span data-icon="Chevron"></span>
+          </button>
+          <div class="progress"><i data-bind="used"></i></div>
+          <div class="chart">
+            <div class="limit" data-bind="limit"><span></span><small data-bind="limitText"></small></div>
+            <div class="bars" data-bind="bars"></div>
+          </div>
+          <div class="days" data-bind="days"></div>
+        </div>
+      </div>
+      <div class="dock">
+        <div class="preview" data-bind="preview"><span class="tile" data-bind="previewTile"></span><span data-bind="previewTitle"></span><b data-bind="previewAmount"></b></div>
+        <div class="chips" data-bind="chips"></div>
+        <div class="inputbar">
+          <div class="field" data-bind="field">
+            <div class="equalizer" data-bind="equalizer" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+            <input type="text" class="entry" data-bind="entry" enterkeyhint="send" autocomplete="off" aria-label="Type an expense">
+          </div>
+          <button type="button" class="action" data-action="action" data-bind="action"></button>
+        </div>
+      </div>
+      <div class="keyboard" data-bind="keyboard"></div>
+    </section>
+
+    <section class="screen" data-screen="month">
+      <header class="topbar">
+        <button type="button" class="icon-button" data-go="home" aria-label="Back" data-icon="Back"></button>
+        <h2>December</h2>
+      </header>
+      <div class="content scroll">
+        <div class="hero compact" data-mood="ok">
+          <div class="liquid" data-bind="monthLiquid"><div class="waves" data-waves></div><div class="fill"></div></div>
+          <div class="hero-body">
+            <div class="hero-label">Left this month</div>
+            <div class="hero-value" data-bind="monthValue"></div>
+            <div class="hero-sub" data-bind="monthSub"></div>
+          </div>
+        </div>
+        <div class="card"><h3>Where it went</h3><div data-bind="categoryRows"></div></div>
+        <div class="card">
+          <div class="card-head"><h3>Recent</h3><button type="button" class="link" data-go="history">All history</button></div>
+          <div data-bind="recentRows"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="history">
+      <header class="topbar">
+        <button type="button" class="icon-button" data-go="month" aria-label="Back" data-icon="Back"></button>
+        <h2>History</h2>
+      </header>
+      <div class="content scroll">
+        <input type="search" class="search" placeholder="Search a name" aria-label="Search a name">
+        <div class="segmented">
+          <button type="button" data-action="group" data-value="day">By day</button>
+          <button type="button" data-action="group" data-value="category">By name</button>
+        </div>
+        <div data-bind="history" style="display: grid; gap: 12px"></div>
+      </div>
+    </section>
+
+    <section class="screen" data-screen="settings">
+      <header class="topbar">
+        <button type="button" class="icon-button" data-go="home" aria-label="Back" data-icon="Back"></button>
+        <h2>Settings</h2>
+      </header>
+      <div class="content scroll">
+        <div class="card">
+          <div class="setting"><span><strong>Monthly cap</strong><small data-bind="dailyNote"></small></span><input type="text" inputmode="numeric" class="money-input" aria-label="Monthly cap"></div>
+          <div class="setting">
+            <span><strong>Buffer</strong><small>Kept aside for surprises</small></span>
+            <div class="segmented">
+              <button type="button" data-action="buffer" data-value="0">0%</button>
+              <button type="button" data-action="buffer" data-value="10">10%</button>
+              <button type="button" data-action="buffer" data-value="20">20%</button>
+            </div>
+          </div>
+          <div class="setting"><span><strong>Month starts on</strong></span><b>Day 1</b></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Fixed bills</h3><button type="button" class="link">Add bill</button></div>
+          <div class="setting"><span><strong>Kos</strong><small>Every 1st</small></span><b>Rp750,000</b></div>
+          <div class="setting"><span><strong>Internet</strong><small>Every 5th</small></span><b>Rp100,000</b></div>
+          <div class="setting"><span><strong>Subscriptions</strong><small>Every 10th</small></span><b>Rp50,000</b></div>
+        </div>
+        <div class="card">
+          <div class="setting"><span><strong>Ask before saving voice</strong><small>Check the words first</small></span><button type="button" class="switch" data-action="ask" aria-label="Ask before saving voice"><i></i></button></div>
+          <div class="setting"><span><strong>Voice language</strong><small>Works offline</small></span><b>Indonesian</b></div>
+          <div class="setting"><span><strong>Double tap to speak</strong><small>Settings, System, Gestures, Quick Tap, Open app, Sisa, Speak</small></span></div>
+          <div class="setting"><span><strong>Sync</strong><small>Up to date</small></span><button type="button" class="link">Export CSV</button></div>
+        </div>
+        <button type="button" class="signout" data-go="login">Sign out</button>
+      </div>
+    </section>
+
+    <div class="picker" data-bind="picker"></div>
+
+    <div class="toast" data-bind="toast" role="status">
+      <button type="button" class="toast-main" data-action="toggle-picker"><span class="tile" data-bind="toastTile"></span><span><strong data-bind="toastTitle"></strong><small data-bind="toastSub"></small></span></button>
+      <button type="button" class="undo" data-action="undo">Undo</button>
+    </div>
+
+    <div class="backdrop" data-bind="backdrop">
+      <div class="sheet" role="dialog" aria-label="Edit expense">
+        <div class="handle"></div>
+        <div class="sheet-head"><h3>Edit expense</h3><button type="button" class="link" data-action="close">Cancel</button></div>
+        <input type="text" inputmode="numeric" class="amount" aria-label="Amount">
+        <input type="text" class="name" aria-label="Name">
+        <div class="wrap" data-bind="sheetCategories"></div>
+        <div class="wrap" data-bind="sheetDays"></div>
+        <div class="sheet-actions">
+          <button type="button" class="delete" data-action="delete">Delete</button>
+          <button type="button" class="primary" data-action="save">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+const categories = {
+  "Meals": ["M7 3v7a2 2 0 0 0 4 0V3M9 12v9M17 3c-2 1.5-3 4-3 7h3v11", "#ffe1d2", "#9a3b12"],
+  "Coffee": ["M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5ZM16 11h1.5a2.5 2.5 0 0 1 0 5H16M8 3v3M12 3v3", "#f2dfce", "#6b4226"],
+  "Snacks": ["M12 3a9 9 0 1 0 9 9 4 4 0 0 1-4-4 4 4 0 0 1-5-5ZM8.5 10h.1M9 15h.1M14 14.5h.1", "#ffedba", "#7a5200"],
+  "Groceries": ["M4 10h16l-1.5 8.5a2 2 0 0 1-2 1.5h-9a2 2 0 0 1-2-1.5ZM8 10l3-6M16 10l-3-6", "#dcf2d2", "#2f6b1f"],
+  "Shopping": ["M6 8h12l1 12H5ZM9 10V7a3 3 0 0 1 6 0v3", "#ffddea", "#9b1d54"],
+  "Personal care": ["M7 5a2.5 2.5 0 1 0 .1 0M7 14a2.5 2.5 0 1 0 .1 0M9 9l11 8M9 15l11-8", "#d9f1f4", "#0f5f6b"],
+  "Health": ["M9 4h6v5h5v6h-5v5H9v-5H4V9h5Z", "#ffe3e0", "#a02a1f"],
+  "Transport": ["M5 17V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v11ZM5 11h14M8 17v3M16 17v3M8.5 14h.1M15.5 14h.1", "#dae7ff", "#1d4e9e"],
+  "Bills": ["M6 3h12v18l-3-2-3 2-3-2-3 2ZM9 8h6M9 12h6", "#e8dffb", "#4b2f8f"],
+  "Subscriptions": ["M4 11a8 8 0 0 1 14-4l2 2M20 4v5h-5M20 13a8 8 0 0 1-14 4l-2-2M4 20v-5h5", "#e0e4ff", "#303a9f"],
+  "Entertainment": ["M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4ZM14 7v10", "#f1e0fa", "#6c2c8c"],
+  "Transfer": ["M4 8h15l-4-4M20 16H5l4 4", "#e9e9e4", "#4c4c3f"],
+  "Other": ["M6 12h.1M12 12h.1M18 12h.1", "#e3eae7", "#45544f"]
+};
+const glyphs = {
+  Sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 .1 0M9 15a2 2 0 1 0 .1 0",
+  Chevron: "m9 6 6 6-6 6",
+  Back: "M20 12H5M11 6l-6 6 6 6",
+  Down: "m6 9 6 6 6-6",
+  Drop: "M12 3s6.5 6.8 6.5 11.2a6.5 6.5 0 0 1-13 0C5.5 9.8 12 3 12 3Z",
+  Warning: "M12 4 2.8 19.5h18.4ZM12 10v4.5M12 17.2v.1",
+  Mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3ZM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3",
+  Send: "M12 19V5M5.5 11.5 12 5l6.5 6.5",
+  Stop: "M8 8h8v8H8Z"
+};
+const words = { kopi: "Coffee", latte: "Coffee", parkir: "Transport", bensin: "Transport", gojek: "Transport", geprek: "Meals", nasi: "Meals", ayam: "Meals", pizza: "Meals", teh: "Snacks", gorengan: "Snacks", sepatu: "Shopping", baju: "Shopping", indomaret: "Groceries", telur: "Groceries", listrik: "Bills", kos: "Bills", netflix: "Subscriptions", spotify: "Subscriptions", obat: "Health", bioskop: "Entertainment" };
+const earlier = [70000, 65000, 75000, 40000, 34000, 58000, 34000, 44000, 38000, 150000, 26000, 40000, 40000];
+const earlierByCategory = { Meals: 254000, Coffee: 172000, Transport: 89000, Other: 199000 };
+const fixedBills = 900000;
+const today = 17;
+const dayNames = { 11: "Fri", 12: "Sat", 13: "Sun", 14: "Mon", 15: "Tue", 16: "Wed", 17: "Today" };
+const dayLabels = { 17: "Today", 16: "Yesterday", 15: "Tue, 15 Dec", 14: "Mon, 14 Dec" };
+const repeats = [["Kopi susu", 18000, "Coffee", "Kopi 18k"], ["Parkir", 5000, "Transport", "Parkir 5k"], ["Geprek", 24000, "Meals", "Geprek 24k"]];
+
+const icon = (path, size = 22, stroke = 2) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"></path></svg>`;
+const look = name => categories[name] || categories.Other;
+const tile = name => `<span class="tile" style="background:${look(name)[1]};color:${look(name)[2]}">${icon(look(name)[0], 20)}</span>`;
+const money = value => (value < 0 ? "-" : "") + "Rp" + Math.abs(value).toLocaleString("en-US");
+const short = value => Math.round(value / 1000) + "k";
+const floor500 = value => Math.floor(Math.max(0, value) / 500) * 500;
+const escape = text => String(text).replace(/[&<>"]/g, mark => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[mark]);
+const wave = (dip, extra) => `<svg class="${extra}" aria-hidden="true" width="716" height="24" viewBox="0 0 716 24"><path d="M0 12 Q44.75 ${dip} 89.5 12 T179 12 T268.5 12 T358 12 T447.5 12 T537 12 T626.5 12 T716 12 V24 H0 Z"></path></svg>`;
+
+function sampleEntries() {
+  return [
+    [17, "Parkir", 5000, "Transport"], [17, "Es teh", 6000, "Snacks"],
+    [16, "Indomaret", 20000, "Groceries"], [16, "Nasi ayam", 18000, "Meals"],
+    [15, "Geprek", 24000, "Meals"], [15, "Kopi susu", 18000, "Coffee"], [15, "Bensin", 20000, "Transport"],
+    [14, "Nasi padang", 24000, "Meals"], [14, "Es teh", 6000, "Snacks"], [14, "Parkir", 6000, "Transport"]
+  ].map(([day, name, amount, category], index) => ({ id: index + 1, day, name, amount, category }));
+}
+
+function parse(text) {
+  const match = text.match(/(\d[\d.,]*)\s*(ribu|rb|k|jt)?(?![a-z])/i);
+  if (!match) return { amount: 0, name: text.trim(), category: null };
+  const number = parseFloat(match[1].replace(/[.,](?=\d{3}(\D|$))/g, "").replace(",", "."));
+  const unit = (match[2] || "").toLowerCase();
+  const amount = Math.round(unit === "jt" ? number * 1000000 : unit || number < 1000 ? number * 1000 : number);
+  const name = text.replace(match[0], "").replace(/\s+/g, " ").trim();
+  const known = name.toLowerCase().split(" ").find(word => words[word]);
+  return { amount, name: name ? name[0].toUpperCase() + name.slice(1) : "Expense", category: known ? words[known] : null };
+}
+
+function createPhone(setup) {
+  const phone = document.getElementById("phone-template").content.firstElementChild.cloneNode(true);
+  const bind = name => phone.querySelector(`[data-bind="${name}"]`);
+  const state = Object.assign({ view: "home", entries: sampleEntries(), nextId: 100, cap: 2500000, buffer: 10, ask: false, noSpend: [], text: "", typing: false, listening: false, failed: false, toast: null, picking: false, editing: null, draft: null, group: "day", query: "", selected: null }, setup);
+  let timer = 0;
+
+  phone.querySelectorAll("[data-icon]").forEach(node => node.innerHTML = icon(glyphs[node.dataset.icon]));
+  phone.querySelectorAll("[data-waves]").forEach(node => node.innerHTML = wave(24, "back") + wave(0, "front"));
+  bind("bars").innerHTML = '<button type="button" class="bar" data-action="bar"><i></i><em></em><b></b></button>'.repeat(7);
+  bind("days").innerHTML = "<span></span>".repeat(7);
+  bind("keyboard").innerHTML = ["1234567890", "qwertyuiop", "asdfghjkl"].map(row => `<div aria-hidden="true">${[...row].map(key => `<span>${key}</span>`).join("")}</div>`).join("")
+    + `<div aria-hidden="true"><span class="wide">shift</span>${[..."zxcvbnm"].map(key => `<span>${key}</span>`).join("")}<span class="wide">del</span></div>`
+    + '<div aria-hidden="true"><span class="wide">?123</span><span>,</span><span class="space"></span><span>.</span><span class="wide">send</span></div>'
+    + `<button type="button" data-action="hide-keyboard" aria-label="Hide keyboard">${icon(glyphs.Down)}</button>`;
+
+  const dayTotal = day => (earlier[day - 1] || 0) + state.entries.filter(entry => entry.day === day && entry.category !== "Transfer").reduce((sum, entry) => sum + entry.amount, 0);
+
+  function budget(extra = 0) {
+    const free = state.cap - fixedBills;
+    const spendable = free - free * state.buffer / 100;
+    const limits = {};
+    let before = 0;
+    for (let day = 1; day <= today; day++) {
+      limits[day] = floor500((spendable - before) / (32 - day));
+      if (day < today) before += dayTotal(day);
+    }
+    const spent = dayTotal(today) + extra;
+    return { free, limits, daily: limits[today], left: limits[today] - spent, month: free - before - spent, tomorrow: floor500((spendable - before - spent) / (31 - today)) };
+  }
+
+  const gapDays = () => [14, 15, 16].filter(day => !state.noSpend.includes(day) && !state.entries.some(entry => entry.day === day));
+
+  function renderHome() {
+    const parsed = parse(state.text);
+    const previewing = state.typing && parsed.amount > 0;
+    const next = budget(previewing ? parsed.amount : 0);
+    const now = budget();
+    const ratio = next.daily ? Math.max(0, Math.min(1, next.left / next.daily)) : 0;
+    const overMonth = next.month < 0;
+    const mood = next.left < 0 || overMonth ? "over" : ratio < 0.3 ? "low" : "ok";
+
+    let label = { ok: "Left today", low: "Running low", over: "Over today by" }[mood];
+    let value = money(Math.abs(next.left));
+    let sub = mood === "over" ? `Tomorrow’s limit drops to ${money(next.tomorrow)}` : `of ${money(next.daily)} for today`;
+    if (previewing) label = next.left < 0 ? "Buy it and you’re over by" : "Left if you buy it";
+    if (previewing && next.tomorrow === 0) sub = "This eats into your buffer";
+    if (overMonth) {
+      label = previewing ? "Buy it and you pass the cap by" : "Over your monthly cap by";
+      value = money(-next.month);
+      sub = "Nothing left for this month";
+    }
+
+    bind("hero").dataset.mood = mood;
+    bind("hero").style.height = state.typing ? "344px" : "360px";
+    bind("liquid").style.height = mood === "over" ? "0px" : Math.max(8, Math.round(ratio * (state.typing ? 160 : 176))) + "px";
+    bind("waves").style.transform = state.listening ? "scaleY(1.8)" : "";
+    bind("dry").toggleAttribute("hidden", mood !== "over");
+    bind("heroIcon").innerHTML = icon(mood === "over" ? glyphs.Warning : glyphs.Drop, 20, 2.2);
+    bind("label").textContent = label;
+    bind("value").textContent = value;
+    bind("value").style.fontSize = value.length <= 8 ? "68px" : value.length <= 9 ? "60px" : value.length <= 11 ? "52px" : "44px";
+    bind("sub").textContent = sub;
+
+    const gaps = gapDays();
+    bind("gap").hidden = state.typing || gaps.length === 0;
+    bind("gapText").textContent = gaps.length === 1 ? "1 day is empty" : `${gaps.length} days are empty`;
+
+    bind("monthCard").hidden = state.typing;
+    bind("monthLeft").textContent = money(now.month);
+    bind("used").style.width = Math.min(100, Math.round((state.cap - now.month) / state.cap * 100)) + "%";
+
+    const week = [11, 12, 13, 14, 15, 16, 17];
+    const top = Math.max(1, Math.min(Math.max(...week.map(dayTotal), ...week.map(day => now.limits[day])), now.daily * 2.5 || Infinity));
+    bind("limit").style.bottom = Math.round(now.daily * 92 / top) + "px";
+    bind("limitText").textContent = short(now.daily);
+    week.forEach((day, index) => {
+      const spent = dayTotal(day);
+      const limit = now.limits[day];
+      const missing = gaps.includes(day);
+      const over = spent > limit;
+      const height = missing ? 30 : Math.max(4, Math.round(Math.min(spent, top) * 92 / top));
+      const bar = bind("bars").children[index];
+      const [fill, cut, text] = bar.children;
+      const shown = state.selected === null ? over || day === today : state.selected === index;
+      fill.style.height = height + "px";
+      fill.className = missing ? "missing" : over ? "over" : day === today ? (spent > limit * 0.7 ? "low" : "ok") : "";
+      fill.style.opacity = state.selected === null || state.selected === index ? 1 : 0.4;
+      cut.hidden = spent <= top;
+      cut.style.bottom = height - 20 + "px";
+      text.style.bottom = height + 4 + "px";
+      text.textContent = shown && !missing ? short(spent) : "";
+      bar.dataset.index = index;
+      bar.setAttribute("aria-label", `${dayNames[day]}: spent ${money(spent)}, limit ${money(limit)}`);
+      const name = bind("days").children[index];
+      name.textContent = dayNames[day];
+      name.className = day === today ? "today" : "";
+    });
+
+    bind("preview").hidden = !(state.typing && state.text);
+    const category = previewing ? parsed.category : null;
+    bind("previewTile").style.cssText = `background:${look(category)[1]};color:${look(category)[2]}`;
+    bind("previewTile").innerHTML = icon(look(category)[0]);
+    bind("previewTitle").textContent = previewing ? `${parsed.name} in ${parsed.category || "no category"}` : "Add an amount, like kopi 18";
+    bind("previewAmount").textContent = previewing ? money(parsed.amount) : "";
+
+    bind("chips").hidden = !(state.typing && !state.text);
+    bind("chips").innerHTML = repeats.map((item, index) => `<button type="button" class="chip" data-action="repeat" data-index="${index}">${tile(item[2])}${item[3]}</button>`).join("");
+
+    const entry = bind("entry");
+    if (entry.value !== state.text) entry.value = state.text;
+    entry.placeholder = state.listening ? "kopi susu delapan belas…" : state.failed ? "Didn’t catch that" : state.typing ? "e.g. kopi 18" : "Type kopi 18";
+    entry.readOnly = state.listening;
+    bind("field").classList.toggle("failed", state.failed);
+    bind("equalizer").hidden = !state.listening;
+    [...bind("equalizer").children].forEach((part, index) => {
+      part.style.height = [14, 26, 32, 20, 12][index] + "px";
+      part.style.animationDelay = index * 100 + "ms";
+    });
+
+    const mode = state.listening ? "Stop" : state.typing && state.text ? "Send" : "Mic";
+    const action = bind("action");
+    if (action.dataset.mode !== mode) {
+      action.dataset.mode = mode;
+      action.innerHTML = icon(glyphs[mode], 28, mode === "Send" ? 2.4 : 2);
+      action.setAttribute("aria-label", { Stop: "Stop", Send: "Save", Mic: "Speak" }[mode]);
+    }
+    bind("keyboard").hidden = !state.typing;
+  }
+
+  const row = (entry, sub) => `<button type="button" class="row" data-action="edit" data-id="${entry.id}">${tile(entry.category)}<span class="grow"><strong>${escape(entry.name)}</strong><small>${escape(sub)}</small></span><b>${money(entry.amount)}</b></button>`;
+  const sorted = () => [...state.entries].sort((first, second) => second.day - first.day);
+
+  function renderMonth() {
+    const now = budget();
+    bind("monthValue").textContent = money(now.month);
+    bind("monthSub").textContent = `of ${money(now.free)} after bills`;
+    bind("monthLiquid").style.height = Math.max(8, Math.round(Math.max(0, now.month) / now.free * 72)) + "px";
+    const totals = Object.assign({}, earlierByCategory);
+    state.entries.filter(entry => entry.category !== "Transfer").forEach(entry => totals[entry.category || "Other"] = (totals[entry.category || "Other"] || 0) + entry.amount);
+    const ranked = Object.entries(totals).filter(([name]) => name !== "Other").sort((first, second) => second[1] - first[1]);
+    const rest = ranked.slice(3).reduce((sum, item) => sum + item[1], totals.Other || 0);
+    const shown = [["Bills", fixedBills], ...ranked.slice(0, 3), ["Other", rest]];
+    const largest = Math.max(...shown.map(item => item[1]));
+    bind("categoryRows").innerHTML = shown.map(([name, total]) => `<div class="row">${tile(name)}<div class="grow"><div class="share"><span>${name}</span><b>Rp${short(total)}</b></div><div class="meter"><i style="width:${Math.round(total / largest * 100)}%"></i></div></div></div>`).join("");
+    bind("recentRows").innerHTML = sorted().slice(0, 3).map(entry => row(entry, dayLabels[entry.day])).join("");
+  }
+
+  function renderHistory() {
+    phone.querySelectorAll('[data-action="group"]').forEach(button => button.classList.toggle("selected", button.dataset.value === state.group));
+    const search = phone.querySelector(".search");
+    if (search.value !== state.query) search.value = state.query;
+    const found = sorted().filter(entry => entry.name.toLowerCase().includes(state.query.toLowerCase()));
+    let html = "";
+    if (!found.length) {
+      html = '<div class="empty">No expense with that name</div>';
+    } else if (state.group === "day") {
+      html = [...new Set(found.map(entry => entry.day))].map(day => {
+        const items = found.filter(entry => entry.day === day);
+        return `<div class="card"><div class="day-head"><span>${dayLabels[day]}</span><span>${money(items.reduce((sum, entry) => sum + entry.amount, 0))}</span></div>${items.map(entry => row(entry, entry.category || "No category")).join("")}</div>`;
+      }).join("");
+    } else {
+      const names = {};
+      found.forEach(entry => {
+        names[entry.name] = names[entry.name] || { name: entry.name, category: entry.category, count: 0, total: 0 };
+        names[entry.name].count++;
+        names[entry.name].total += entry.amount;
+      });
+      html = '<div class="card">' + Object.values(names).sort((first, second) => second.total - first.total).map(item => `<button type="button" class="row" data-action="name" data-value="${escape(item.name)}">${tile(item.category)}<span class="grow"><strong>${escape(item.name)}</strong><small>${item.count === 1 ? "1 time" : item.count + " times"}</small></span><b>${money(item.total)}</b></button>`).join("") + "</div>";
+    }
+    bind("history").innerHTML = html;
+  }
+
+  function renderSettings() {
+    const cap = phone.querySelector(".money-input");
+    if (document.activeElement !== cap) cap.value = money(state.cap);
+    bind("dailyNote").textContent = `Today’s limit: ${money(budget().daily)}`;
+    phone.querySelectorAll('[data-action="buffer"]').forEach(button => button.classList.toggle("selected", Number(button.dataset.value) === state.buffer));
+    phone.querySelector('[data-action="ask"]').setAttribute("aria-pressed", state.ask);
+  }
+
+  function renderOverlays() {
+    const toast = state.toast;
+    bind("toast").hidden = !toast || state.listening || state.typing;
+    if (toast) {
+      const entry = toast.kind === "saved" ? state.entries.find(item => item.id === toast.id) : toast.entry;
+      if (entry) {
+        bind("toast").classList.toggle("low-toast", state.view !== "home");
+        bind("toastTile").style.cssText = `background:${look(entry.category)[1]};color:${look(entry.category)[2]}`;
+        bind("toastTile").innerHTML = icon(look(entry.category)[0], 26, 1.9);
+        bind("toastTitle").textContent = `${entry.name} ${money(entry.amount)}`;
+        bind("toastSub").textContent = toast.kind === "deleted" ? "Deleted" : entry.category === "Transfer" ? "Moved money, not counted" : entry.category ? `Saved to ${entry.category}. Tap to change.` : "Saved without category. Tap to change.";
+      }
+    }
+
+    const picked = toast && toast.kind === "saved" ? state.entries.find(item => item.id === toast.id) : null;
+    bind("picker").hidden = !(state.picking && picked && state.view === "home");
+    bind("picker").innerHTML = Object.keys(categories).filter(name => name !== "Other").map(name => `<button type="button" class="category ${picked && picked.category === name ? "selected" : ""}" data-action="pick" data-value="${name}" style="background:${look(name)[1]};color:${look(name)[2]}">${name}</button>`).join("");
+
+    const draft = state.draft;
+    bind("backdrop").hidden = !draft;
+    if (draft) {
+      const amount = phone.querySelector(".sheet .amount");
+      const name = phone.querySelector(".sheet .name");
+      if (document.activeElement !== amount) amount.value = money(draft.amount);
+      if (name.value !== draft.name) name.value = draft.name;
+      bind("sheetCategories").innerHTML = Object.keys(categories).filter(item => item !== "Other").map(item => `<button type="button" class="pill ${draft.category === item ? "selected" : ""}" data-action="draft-category" data-value="${item}">${item}</button>`).join("");
+      bind("sheetDays").innerHTML = [17, 16, 15, 14].map(day => `<button type="button" class="pill ${draft.day === day ? "selected" : ""}" data-action="draft-day" data-value="${day}">${dayLabels[day]}</button>`).join("");
+    }
+  }
+
+  function render() {
+    phone.querySelectorAll("[data-screen]").forEach(screen => screen.hidden = screen.dataset.screen !== state.view);
+    if (state.view === "home") renderHome();
+    if (state.view === "month") renderMonth();
+    if (state.view === "history") renderHistory();
+    if (state.view === "settings") renderSettings();
+    renderOverlays();
+  }
+
+  function update(patch) {
+    Object.assign(state, patch);
+    render();
+  }
+
+  function save(name, amount, category) {
+    clearTimeout(timer);
+    const entry = { id: state.nextId++, day: today, name, amount, category };
+    state.entries.unshift(entry);
+    bind("entry").blur();
+    update({ text: "", typing: false, listening: false, failed: false, picking: false, selected: null, toast: { kind: "saved", id: entry.id } });
+    timer = setTimeout(() => !state.picking && update({ toast: null }), 6000);
+  }
+
+  function heard() {
+    clearTimeout(timer);
+    if (state.ask) {
+      update({ listening: false, typing: true, text: "kopi susu 18" });
+      return;
+    }
+    save("Kopi susu", 18000, "Coffee");
+  }
+
+  function listen() {
+    clearTimeout(timer);
+    update({ listening: true, typing: false, text: "", failed: false, toast: null, picking: false, selected: null });
+    timer = setTimeout(heard, 2400);
+  }
+
+  function submit() {
+    const parsed = parse(state.text);
+    if (parsed.amount > 0) save(parsed.name, parsed.amount, parsed.category);
+  }
+
+  const actions = {
+    action: () => state.listening ? heard() : state.typing && state.text ? submit() : listen(),
+    repeat: target => save(...repeats[target.dataset.index].slice(0, 3)),
+    bar: target => update({ selected: state.selected === Number(target.dataset.index) ? null : Number(target.dataset.index) }),
+    "hide-keyboard": () => update({ typing: false, text: "" }),
+    "toggle-picker": () => state.toast && state.toast.kind === "saved" && update({ picking: !state.picking }),
+    pick: target => {
+      state.entries.find(item => item.id === state.toast.id).category = target.dataset.value;
+      update({ picking: false });
+    },
+    undo: () => {
+      if (state.toast.kind === "saved") state.entries = state.entries.filter(item => item.id !== state.toast.id);
+      else state.entries.unshift(state.toast.entry);
+      update({ toast: null, picking: false });
+    },
+    nothing: () => update({ noSpend: [...state.noSpend, ...gapDays()] }),
+    estimate: () => {
+      const filled = earlier.concat(dayTotal(14));
+      const average = floor500(filled.reduce((sum, value) => sum + value, 0) / filled.length);
+      gapDays().forEach(day => state.entries.push({ id: state.nextId++, day, name: "Estimate", amount: average, category: null }));
+      render();
+    },
+    group: target => update({ group: target.dataset.value }),
+    name: target => update({ query: target.dataset.value, group: "day" }),
+    edit: target => {
+      const entry = state.entries.find(item => item.id === Number(target.dataset.id));
+      update({ editing: entry.id, draft: Object.assign({}, entry), toast: null });
+    },
+    close: () => update({ editing: null, draft: null }),
+    "draft-category": target => { state.draft.category = target.dataset.value; render(); },
+    "draft-day": target => { state.draft.day = Number(target.dataset.value); render(); },
+    save: () => {
+      Object.assign(state.entries.find(item => item.id === state.editing), state.draft);
+      update({ editing: null, draft: null });
+    },
+    delete: () => {
+      const entry = state.entries.find(item => item.id === state.editing);
+      state.entries = state.entries.filter(item => item !== entry);
+      update({ editing: null, draft: null, toast: { kind: "deleted", entry } });
+    },
+    buffer: target => update({ buffer: Number(target.dataset.value) }),
+    ask: () => update({ ask: !state.ask })
+  };
+
+  phone.addEventListener("click", event => {
+    const go = event.target.closest("[data-go]");
+    if (go) {
+      clearTimeout(timer);
+      update({ view: go.dataset.go, typing: false, text: "", listening: false, failed: false, toast: null, picking: false, draft: null });
+      return;
+    }
+    const target = event.target.closest("[data-action]");
+    if (state.picking && !event.target.closest(".picker, .toast")) {
+      update({ picking: false });
+    } else if (target) {
+      actions[target.dataset.action](target);
+    } else if (state.typing && !state.text && !event.target.closest(".dock")) {
+      update({ typing: false });
+    }
+  });
+
+  phone.addEventListener("input", event => {
+    if (event.target.matches(".entry")) update({ text: event.target.value, typing: true });
+    if (event.target.matches(".search")) update({ query: event.target.value });
+    if (event.target.matches(".money-input")) {
+      const cap = Number(event.target.value.replace(/\D/g, ""));
+      if (cap) update({ cap });
+    }
+    if (event.target.matches(".sheet .amount")) state.draft.amount = Number(event.target.value.replace(/\D/g, "")) || state.draft.amount;
+    if (event.target.matches(".sheet .name")) state.draft.name = event.target.value;
+  });
+
+  bind("entry").addEventListener("focus", () => !state.listening && !state.typing && update({ typing: true, toast: null, picking: false, failed: false }));
+  bind("entry").addEventListener("keydown", event => event.key === "Enter" && submit());
+
+  render();
+  return phone;
+}
+
+function withExtra(entry) {
+  return [Object.assign({ id: 50, day: today }, entry), ...sampleEntries()];
+}
+
+const coffee = { name: "Kopi susu", amount: 18000, category: "Coffee" };
+const shoes = { name: "Sepatu", amount: 250000, category: "Shopping" };
+const screens = [
+  ["Sign in", { view: "login" }],
+  ["Home", {}],
+  ["Speaking", { listening: true }],
+  ["Saved, with undo", { entries: withExtra(coffee), toast: { kind: "saved", id: 50 } }],
+  ["Change the category", { entries: withExtra(coffee), toast: { kind: "saved", id: 50 }, picking: true }],
+  ["Repeat in one tap", { typing: true }],
+  ["Try a price before buying", { typing: true, text: "sepatu 250" }],
+  ["Over for today", { entries: withExtra(shoes), toast: { kind: "saved", id: 50 } }],
+  ["Voice not understood", { failed: true }],
+  ["Days not filled in", { entries: sampleEntries().filter(entry => entry.day !== 15 && entry.day !== 16) }],
+  ["Month", { view: "month" }],
+  ["History", { view: "history" }],
+  ["Edit or delete", { view: "history", editing: 2, draft: sampleEntries()[1] }],
+  ["Settings", { view: "settings" }]
+];
+
+const gallery = document.getElementById("gallery");
+screens.forEach(([title, setup], index) => {
+  const figure = document.createElement("figure");
+  figure.innerHTML = `<figcaption>${index + 1}. ${title}</figcaption>`;
+  figure.append(createPhone(setup));
+  gallery.append(figure);
+});
+
+const resize = () => document.documentElement.style.setProperty("--scale", Math.min(1, (document.documentElement.clientWidth - 24) / 390));
+addEventListener("resize", resize);
+resize();
+
+document.querySelector(".theme").addEventListener("click", event => {
+  document.body.classList.toggle("dark");
+  event.target.textContent = document.body.classList.contains("dark") ? "Light mode" : "Dark mode";
+});
+</script>
+</body>
+</html>

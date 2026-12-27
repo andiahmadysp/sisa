@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ Material You monochrome silhouette preserving the "what remains" horizon -->
+    <group>
+        <clip-path android:pathData="M54,28 C54,28 73.5,48.5 73.5,60.5 A19.5,19.5 0 1,1 34.5,60.5 C34.5,48.5 54,28 54,28 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M28,58 C38,49 46,52 54,58 C62,64 70,67 80,57 L80,86 L28,86 Z" />
+    </group>
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,28 C54,28 73.5,48.5 73.5,60.5 A19.5,19.5 0 1,1 34.5,60.5 C34.5,48.5 54,28 54,28 Z"
+        android:strokeColor="#000000"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+</vector>
