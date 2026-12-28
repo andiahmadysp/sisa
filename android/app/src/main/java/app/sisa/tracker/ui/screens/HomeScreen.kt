@@ -392,6 +392,15 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     MonthProgressBar(percent = home.budget.monthUsedPercent)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "${formatRupiah(home.monthSpent)} spent" +
+                            if (home.budget.hasCap) "" else " this month",
+                        fontFamily = PlusJakartaSans,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        color = colors.muted,
+                    )
                     Spacer(modifier = Modifier.height(20.dp))
 
                     WeekBarChart(

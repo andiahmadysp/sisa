@@ -176,7 +176,7 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
                 onCancelListening = viewModel::cancelListening,
                 onRepeatChipClick = viewModel::saveRepeatChip,
                 onOpenSettings = { viewModel.navigate(SisaDestination.SETTINGS) },
-                onOpenMonth = { viewModel.navigate(SisaDestination.MONTH) },
+                onOpenMonth = viewModel::openMonth,
                 onToastTap = viewModel::onToastTap,
                 onUndo = viewModel::undoToast,
                 onPickCategory = viewModel::pickCategory,
@@ -188,10 +188,10 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
             val month = state.month ?: return
             MonthScreen(
                 month = month,
-                formatDayLabel = viewModel::formatDayLabel,
                 onBack = { viewModel.navigate(SisaDestination.HOME) },
-                onOpenHistory = { viewModel.navigate(SisaDestination.HISTORY) },
-                onEditEntry = viewModel::openEdit,
+                onShowMonth = viewModel::showMonth,
+                onOpenCategory = viewModel::openMonthCategory,
+                onOpenHistory = viewModel::openAllHistory,
             )
         }
         SisaDestination.HISTORY -> HistoryScreen(

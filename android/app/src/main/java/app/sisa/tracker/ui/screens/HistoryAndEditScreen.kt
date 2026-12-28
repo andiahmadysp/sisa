@@ -784,7 +784,7 @@ private fun FilterHistorySheet(
                         selected = draftCategoryId == null,
                         onClick = { draftCategoryId = null },
                     )
-                    SisaCategories.all.forEach { cat ->
+                    (SisaCategories.all + SisaCategories.Uncategorized).forEach { cat ->
                         CategoryPill(
                             label = cat.label,
                             selected = draftCategoryId == cat.code,

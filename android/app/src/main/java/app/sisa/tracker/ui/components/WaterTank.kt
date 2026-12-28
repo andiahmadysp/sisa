@@ -94,7 +94,6 @@ fun WaterTank(
     height: Dp,
     maxWaterHeight: Dp,
     listening: Boolean = false,
-    compact: Boolean = false,
     wavesPaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -161,7 +160,6 @@ fun WaterTank(
 
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val baseValueSize = when {
-        compact -> 56f
         valueText.length <= 8 -> 68f
         valueText.length <= 9 -> 60f
         valueText.length <= 11 -> 52f
@@ -209,14 +207,12 @@ fun WaterTank(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!compact) {
-                        Icon(
-                            imageVector = strokeVector(glyphPath, 2.2f),
-                            contentDescription = null,
-                            tint = targetIcon,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = strokeVector(glyphPath, 2.2f),
+                        contentDescription = null,
+                        tint = targetIcon,
+                        modifier = Modifier.size(20.dp),
+                    )
                     Text(
                         text = label,
                         fontFamily = PlusJakartaSans,

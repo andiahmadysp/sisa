@@ -76,6 +76,9 @@ pub fn category_label(code: &str) -> Option<&'static str> {
         .map(|(_, name, _)| *name)
 }
 
+/// Filter and report code for entries without a known category. Never stored on an entry.
+pub const UNCATEGORIZED: &str = "uncategorized";
+
 pub fn is_valid_category(code: &str) -> bool {
     category_label(code).is_some()
 }

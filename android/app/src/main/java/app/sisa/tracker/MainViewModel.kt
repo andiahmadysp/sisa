@@ -77,6 +77,7 @@ data class SisaUiState(
     val home: HomeSnapshot? = null,
     val previewBudget: BudgetSnapshot? = null,
     val month: MonthSnapshot? = null,
+    val monthDate: String? = null, // any day in the month being viewed; null follows today
     val settings: UserSettings? = null,
     val recurringRules: List<RecurringRule> = emptyList(),
     val historyQuery: String = "",
@@ -139,6 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var toastTimerJob: Job? = null
     private var parseJob: Job? = null
     private var historyJob: Job? = null
+    private var monthJob: Job? = null
     private var syncJob: Job? = null
     private var syncDelayJob: Job? = null
     private var syncAgainPending: Boolean = false
@@ -295,6 +297,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             refreshForDestination(dest, _state.value.todayIso)
         }
+    }
+
+    /** Opens Month on the current period, loaded first so a previously viewed month never flashes. */
+    fun openMonth() {
+        monthJob?.cancel()
+        monthJob = viewModelScope.launch {
+            loadMonth(null)
+            navigate(SisaDestination.MONTH)
+        }
+    }
+
+    fun showMonth(dateIso: String) {
+        monthJob?.cancel()
+        monthJob = viewModelScope.launch { loadMonth(dateIso) }
+    }
+
+    private suspend fun loadMonth(dateIso: String?) {
+        val todayIso = _state.value.todayIso
+        val month = withContext(Dispatchers.IO) { core.monthSnapshot(todayIso, dateIso) }
+        _state.update { it.copy(month = month, monthDate = dateIso) }
+    }
+
+    /** Opens History on exactly the days and category behind one row of the Month report. */
+    fun openMonthCategory(categoryId: String) {
+        val month = _state.value.month ?: return
+        _state.update { it.copy(historyQuery = "", historyGroupByDay = true) }
+        applyHistoryFilters(HistoryPeriodFilter.CUSTOM, month.dateFrom, month.dateTo, categoryId)
+        navigate(SisaDestination.HISTORY)
+    }
+
+    fun openAllHistory() {
+        onClearHistoryFilters(clearQuery = true)
+        navigate(SisaDestination.HISTORY)
     }
 
     fun onBack(): Boolean {
@@ -929,17 +964,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun formatDayLabel(isoDate: String): String {
-        val today = runCatching { LocalDate.parse(_state.value.todayIso) }
-            .getOrDefault(LocalDate.now(SisaDateFormats.jakartaZone))
-        val d = runCatching { LocalDate.parse(isoDate) }.getOrNull() ?: return isoDate
-        return when (d) {
-            today -> "Today"
-            today.minusDays(1) -> "Yesterday"
-            else -> d.format(SisaDateFormats.dayLabelFormatter)
-        }
-    }
-
     private fun triggerBackgroundSync(delayMs: Long = 0L) {
         val s = _state.value.session
         if (s.offlineMode || s.token.isNullOrBlank() || s.serverUrl.isBlank()) return
@@ -962,10 +986,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val home = withContext(Dispatchers.IO) { core.homeSnapshot(todayIso, 0L) }
                 _state.update { it.copy(home = home) }
             }
-            SisaDestination.MONTH -> {
-                val month = withContext(Dispatchers.IO) { core.monthSnapshot(todayIso) }
-                _state.update { it.copy(month = month) }
-            }
+            SisaDestination.MONTH -> loadMonth(_state.value.monthDate)
             SisaDestination.HISTORY -> refreshHistory(query)
             SisaDestination.SETTINGS -> refreshSettingsAndBudget(todayIso)
             SisaDestination.LOGIN -> Unit
@@ -983,7 +1004,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val (dateFrom, dateTo) = historyDateRange(period, customFrom, customTo, todayIso, st.settings?.periodStartDay ?: 1)
         withContext(Dispatchers.IO) {
             val home = core.homeSnapshot(todayIso, 0L)
-            val month = if (dest == SisaDestination.MONTH) core.monthSnapshot(todayIso) else null
+            val month = if (dest == SisaDestination.MONTH) core.monthSnapshot(todayIso, st.monthDate) else null
             val history = if (dest == SisaDestination.HISTORY) {
                 core.historyFiltered(query, dateFrom, dateTo, categoryId, todayIso)
             } else {
@@ -1018,7 +1039,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val categoryId = st.historyCategoryId
         return withContext(Dispatchers.IO) {
             val home = core.homeSnapshot(todayIso, 0L)
-            val month = core.monthSnapshot(todayIso)
+            val month = core.monthSnapshot(todayIso, st.monthDate)
             val settings = core.getSettings()
             val rules = core.listRecurringRules()
             val (dateFrom, dateTo) = historyDateRange(period, customFrom, customTo, todayIso, settings.periodStartDay)

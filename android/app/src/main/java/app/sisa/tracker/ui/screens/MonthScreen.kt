@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,28 +34,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.sisa.tracker.ui.components.CategoryShareBar
 import app.sisa.tracker.ui.components.CategoryTile
-import app.sisa.tracker.ui.components.WaterTank
 import app.sisa.tracker.ui.theme.BricolageGrotesque
 import app.sisa.tracker.ui.theme.PlusJakartaSans
 import app.sisa.tracker.ui.theme.SisaGlyphs
 import app.sisa.tracker.ui.theme.SisaRadii
 import app.sisa.tracker.ui.theme.SisaSpacing
 import app.sisa.tracker.ui.theme.SisaThemeTokens
+import app.sisa.tracker.ui.theme.formatRupiahFast
 import app.sisa.tracker.ui.theme.strokeVector
 import uniffi.sisa_core.Entry
 import uniffi.sisa_core.MonthSnapshot
-import uniffi.sisa_core.formatRupiah
 
 @Composable
 fun MonthScreen(
     month: MonthSnapshot,
-    formatDayLabel: (String) -> String,
     onBack: () -> Unit,
+    onShowMonth: (String) -> Unit,
+    onOpenCategory: (String) -> Unit,
     onOpenHistory: () -> Unit,
-    onEditEntry: (Entry) -> Unit,
 ) {
     val colors = SisaThemeTokens.colors
-    val b = month.budget
     val largest = month.categoryBreakdown.maxOfOrNull { it.amount }?.coerceAtLeast(1L) ?: 1L
 
     Column(
@@ -62,7 +62,10 @@ fun MonthScreen(
             .background(colors.paper)
             .systemBarsPadding(),
     ) {
-        ScreenTopBar(title = b.periodLabel, onBack = onBack)
+        ScreenTopBar(title = month.title, onBack = onBack) {
+            MonthStepButton(SisaGlyphs.ChevronLeft, "Previous month", month.olderDate, onShowMonth)
+            MonthStepButton(SisaGlyphs.Chevron, "Next month", month.newerDate, onShowMonth)
+        }
 
         Column(
             verticalArrangement = Arrangement.spacedBy(SisaSpacing.CardGap),
@@ -71,17 +74,7 @@ fun MonthScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = SisaSpacing.ScreenMargin, vertical = 12.dp),
         ) {
-            WaterTank(
-                mood = if (b.leftMonth < 0) uniffi.sisa_core.TankMood.OVER_MONTH else uniffi.sisa_core.TankMood.FINE,
-                liquidRatio = b.monthLiquidRatio.toFloat(),
-                label = if (b.leftMonth < 0) "Over your monthly cap by" else "Left this month",
-                note = "",
-                valueText = formatRupiah(kotlin.math.abs(b.leftMonth)),
-                subText = if (b.hasCap) "of ${formatRupiah(b.free)} after bills" else "Set a monthly cap",
-                height = 212.dp,
-                maxWaterHeight = 72.dp,
-                compact = true,
-            )
+            MonthTotalCard(month)
 
             // Where it went
             Column(
@@ -102,7 +95,7 @@ fun MonthScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 if (month.categoryBreakdown.isEmpty()) {
                     Text(
-                        text = "No spending yet this month",
+                        text = if (month.isCurrent) "No spending yet this month" else "No spending this month",
                         fontFamily = PlusJakartaSans,
                         fontSize = 14.sp,
                         color = colors.muted,
@@ -115,7 +108,8 @@ fun MonthScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 52.dp),
+                                .heightIn(min = 52.dp)
+                                .clickable(role = Role.Button) { onOpenCategory(cat.categoryId) },
                         ) {
                             CategoryTile(
                                 categoryId = cat.categoryId,
@@ -153,64 +147,109 @@ fun MonthScreen(
                 }
             }
 
-            // Recent entries
-            Column(
+            Text(
+                text = "All history",
+                fontFamily = PlusJakartaSans,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = colors.barOk,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(SisaRadii.Card))
-                    .background(colors.card)
-                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "Recent",
-                        fontFamily = BricolageGrotesque,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "All history",
-                        fontFamily = PlusJakartaSans,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = colors.barOk,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClick = onOpenHistory)
-                            .padding(horizontal = 8.dp, vertical = 14.dp),
-                    )
-                }
-
-                if (month.recentEntries.isEmpty()) {
-                    Text(
-                        text = "No entries yet",
-                        fontFamily = PlusJakartaSans,
-                        fontSize = 14.sp,
-                        color = colors.muted,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
-                } else {
-                    month.recentEntries.forEach { entry ->
-                        val sub = if (entry.isEstimate) {
-                            "${formatDayLabel(entry.spentOn)} · Not counted"
-                        } else {
-                            formatDayLabel(entry.spentOn)
-                        }
-                        EntryRow(
-                            entry = entry,
-                            subtitle = sub,
-                            onClick = { onEditEntry(entry) },
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(SisaRadii.Chip))
+                    .clickable(role = Role.Button, onClick = onOpenHistory)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            )
         }
+    }
+}
+
+@Composable
+private fun MonthTotalCard(month: MonthSnapshot) {
+    val colors = SisaThemeTokens.colors
+    val left = month.budget.leftMonth
+    // A closed month has nothing left to spend, and its cap may never have been recorded.
+    val capLine = when {
+        !month.isCurrent || !month.budget.hasCap -> null
+        left < 0 -> "Over your monthly cap by ${formatRupiahFast(-left)}"
+        else -> "${formatRupiahFast(left)} left"
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(SisaRadii.Card))
+            .background(colors.card)
+            .padding(20.dp),
+    ) {
+        Text(
+            text = if (month.isCurrent) "Spent this month" else "Spent",
+            fontFamily = PlusJakartaSans,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            color = colors.muted,
+        )
+        Text(
+            text = formatRupiahFast(month.totalSpent),
+            fontFamily = BricolageGrotesque,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 40.sp,
+            lineHeight = 48.sp,
+            color = colors.ink,
+        )
+        if (capLine != null) MonthNote(capLine, if (left < 0) colors.over else colors.ink)
+        if (month.billsToCome > 0) {
+            MonthNote("${formatRupiahFast(month.billsToCome)} bills to come", colors.muted)
+        }
+        month.previousTotal?.let { MonthNote(comparisonText(month, it), colors.muted) }
+    }
+}
+
+@Composable
+private fun MonthNote(text: String, color: Color) {
+    Text(
+        text = text,
+        fontFamily = PlusJakartaSans,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        color = color,
+    )
+}
+
+private fun comparisonText(month: MonthSnapshot, previous: Long): String {
+    val difference = month.totalSpent - previous
+    val amount = formatRupiahFast(kotlin.math.abs(difference))
+    val against = if (month.isCurrent) "at this point in ${month.previousLabel}" else "in ${month.previousLabel}"
+    return when {
+        difference == 0L -> "Same as $against"
+        difference < 0L -> "$amount less than $against"
+        else -> "$amount more than $against"
+    }
+}
+
+@Composable
+private fun MonthStepButton(
+    glyph: String,
+    label: String,
+    targetDate: String?,
+    onShowMonth: (String) -> Unit,
+) {
+    val colors = SisaThemeTokens.colors
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(SisaRadii.IconButton))
+            .background(colors.card)
+            .clickable(enabled = targetDate != null, role = Role.Button) { targetDate?.let(onShowMonth) }
+            .semantics { contentDescription = label },
+    ) {
+        Icon(
+            imageVector = strokeVector(glyph),
+            contentDescription = null,
+            tint = if (targetDate != null) colors.ink else colors.muted.copy(alpha = 0.4f),
+            modifier = Modifier.size(22.dp),
+        )
     }
 }
 
@@ -218,6 +257,7 @@ fun MonthScreen(
 fun ScreenTopBar(
     title: String,
     onBack: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = SisaThemeTokens.colors
     Row(
@@ -252,6 +292,7 @@ fun ScreenTopBar(
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
+        actions()
     }
 }
 
@@ -259,7 +300,7 @@ fun ScreenTopBar(
 fun EntryRow(
     entry: Entry,
     subtitle: String,
-    formattedAmount: String = app.sisa.tracker.ui.theme.formatRupiahFast(entry.amount),
+    formattedAmount: String = formatRupiahFast(entry.amount),
     onClick: () -> Unit,
 ) {
     val colors = SisaThemeTokens.colors

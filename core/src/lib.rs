@@ -181,9 +181,11 @@ mod ffi_impl {
         pub fn month_snapshot(
             &self,
             today_iso: Option<String>,
+            date_iso: Option<String>,
         ) -> Result<MonthSnapshot, SisaError> {
             let today = parse_date_or_today(today_iso);
-            self.lock()?.month_snapshot(today)
+            let date = date_iso.map_or(today, |d| parse_date_or_today(Some(d)));
+            self.lock()?.month_snapshot(today, date)
         }
 
         pub fn add_entry(

@@ -88,12 +88,15 @@ object SisaCategories {
         SisaCategoryColors.OtherBg, SisaCategoryColors.OtherFg,
     )
 
+    /** Entries without a category. Same code as `UNCATEGORIZED` in core; filter only, never saved. */
+    val Uncategorized = Other.copy(code = "uncategorized", label = "No category")
+
     val all: List<CategoryLook> = listOf(
         Meals, Snacks, Coffee, Groceries, Shopping, PersonalCare,
         Health, Transport, Bills, Subscriptions, Entertainment, Transfer,
     )
 
-    private val byCode: Map<String, CategoryLook> = all.associateBy { it.code }
+    private val byCode: Map<String, CategoryLook> = (all + Uncategorized).associateBy { it.code }
 
     fun look(code: String?): CategoryLook =
         if (code == null) Other else (byCode[code] ?: Other)
@@ -102,6 +105,7 @@ object SisaCategories {
 object SisaGlyphs {
     const val Sliders = "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 .1 0M9 15a2 2 0 1 0 .1 0"
     const val Chevron = "m9 6 6 6-6 6"
+    const val ChevronLeft = "m15 6-6 6 6 6"
     const val ChevronDown = "m6 9 6 6 6-6"
     const val Back = "M20 12H5M11 6l-6 6 6 6"
     const val Drop = "M12 3s6.5 6.8 6.5 11.2a6.5 6.5 0 0 1-13 0C5.5 9.8 12 3 12 3Z"

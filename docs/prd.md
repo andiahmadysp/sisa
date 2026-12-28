@@ -191,7 +191,7 @@ The field is always next to the microphone, so no failure leads to a dead end an
 
 ### 6.1 Navigation
 
-Home is the only hub. The icon at the top opens Settings. The month card opens Month, Month opens History, a History row opens the edit sheet. Sign in appears once.
+Home is the only hub. The icon at the top opens Settings. The month card opens Month, a category or "All history" in Month opens History, a History row opens the edit sheet. Sign in appears once.
 
 ### 6.2 Home
 
@@ -209,6 +209,7 @@ Home is the only hub. The icon at the top opens Settings. The month card opens M
  +------------------------------------------------+
  |  Rp739,000 left this month                  >  |
  |  =========================---------            |
+ |  Rp1,761,000 spent                             |
  |  - - - - - - - - -|- - - - - - - - - - -  39k  |
  |   |   |   |   |   |   |   .                    |
  |  Fri Sat Sun Mon Tue Wed Today                 |
@@ -220,7 +221,7 @@ Home is the only hub. The icon at the top opens Settings. The month card opens M
 | Block | Decision it supports |
 |---|---|
 | Tank | Buy it now or not |
-| Left this month | Slow down or not |
+| Left and spent this month | Slow down or not |
 | 7 days against the limit | Is today unusual |
 | Input bar | Log it now |
 
@@ -240,7 +241,7 @@ Numbers match `sisa_screens.html`.
 | 8 | Over for today | Empty red tank, tomorrow's new limit |
 | 9 | Voice not understood | "Didn't catch that" in the field |
 | 10 | Empty days | Banner with "Nothing spent" and "Estimate" |
-| 11 | Month | Left this month, top categories, 3 recent entries |
+| 11 | Month | Total spent, what is left, the same days of the month before, every category, arrows to other months |
 | 12 | History | By day or by name, search |
 | 13 | Edit | Amount, name, category, date, Delete, Save |
 | 14 | Settings | Cap, buffer, start day, fixed bills, voice, double tap, export, sign out |
@@ -337,10 +338,10 @@ Each category has a soft tile color and an icon. The exact values are in `sisa_s
 
 | Rule | 7 days | Where it went |
 |---|---|---|
-| Form | 7 columns, today last | Horizontal bars: Bills, top 3, Other |
+| Form | 7 columns, today last | Horizontal bars, every category with spending, largest first |
 | Reference | Dashed line at today's limit | None |
 | Color | Gray past days, state color today, red when over that day's limit | One color |
-| Labels | Value on over days and today; tap a column for its value | Name left, amount right |
+| Labels | Value on over days and today; tap a column for its value | Name left, amount right; tap a row for its entries |
 | Outliers | Height capped at 2.5 times the limit, marked with a cut | None |
 
 No legend, no pie, no second axis. Every mark has a screen reader label, and History gives the same data as a list.
@@ -402,6 +403,19 @@ A day with no entry and not marked "Nothing spent" is empty. Because an empty da
 
 1. "Nothing spent" marks the days as filled.
 2. "Estimate" adds one entry per day, equal to the average of the last 14 filled days, rounded down to Rp500 and marked as an estimate. Single entries of 10% of the cap or more are left out of the average.
+
+### 8.5 Monthly report
+
+```
+spent         = all counted entries of the month up to today, fixed bills included once charged
+bills_to_come = fixed bills of this month not charged yet
+cap           = spent + bills_to_come + left_month
+```
+
+1. The month in progress is compared with the same number of days of the month before. A closed month is compared with the full month before. With no spending in that earlier month, the comparison is hidden.
+2. A closed month shows no "left" line. Its cap may never have been recorded.
+3. Entries without a category are their own row, "No category".
+4. History totals use the same rule as `spent`, so a category row and the list it opens always agree.
 
 ## 9. Categories
 
@@ -604,6 +618,7 @@ Done when the four decisions in 6.2 can be made from the screens.
 - [ ] Tank with level, waves and the states of 6.4
 - [ ] Reduced motion behaviour
 - [ ] 7 day chart and month categories per 7.5
+- [ ] Month report per 8.5
 
 **F8 Try before you buy**
 - [ ] Preview while typing: tank, preview line, tomorrow's limit

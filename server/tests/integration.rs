@@ -394,9 +394,16 @@ async fn import_history_matches_prd_f12_counts() {
     assert_eq!(summary.category_rules, 19);
     assert_eq!(summary.excluded_entries, 16);
 
-    reset_password(&pool, "andi", "temp-test-password")
+    // The dump is local and never committed, so take its owner from the data.
+    let (user_id, username): (String, String) = sqlx::query_as(
+        "SELECT id, username FROM users WHERE id = (SELECT user_id FROM entries LIMIT 1)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    reset_password(&pool, &username, "temp-test-password")
         .await
         .unwrap();
-    let session = login_token(&app, "andi", "temp-test-password").await;
-    assert_eq!(session.user_id, "andi");
+    let session = login_token(&app, &username, "temp-test-password").await;
+    assert_eq!(session.user_id, user_id);
 }

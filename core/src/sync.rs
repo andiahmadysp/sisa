@@ -1,8 +1,9 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
+use rustls::{ClientConfig, RootCertStore};
 use serde::Serialize;
 
 use crate::models::{AuthSession, ReleaseInfo, SyncPayload, SyncResponse};
@@ -16,11 +17,31 @@ struct LoginRequest<'a> {
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
+fn build_tls_config() -> Result<ClientConfig, SisaError> {
+    // Use bundled Mozilla WebPKI roots instead of reqwest 0.13's default
+    // rustls-platform-verifier, which panics on Android unless its Kotlin/JNI
+    // helper is initialized before the first HTTPS handshake.
+    let root_store = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut tls = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| SisaError::Network(format!("TLS init failed: {e}")))?
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tls)
+}
+
 fn shared_client() -> Result<&'static Client, SisaError> {
     if let Some(client) = HTTP_CLIENT.get() {
         return Ok(client);
     }
+    let tls = build_tls_config()?;
     let client = Client::builder()
+        .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(15))
         .user_agent("sisa-android/0.1.0")
         .build()
@@ -108,4 +129,17 @@ pub fn fetch_latest_release(base_url: &str) -> Result<ReleaseInfo, SisaError> {
     }
     resp.json::<ReleaseInfo>()
         .map_err(|e| SisaError::Network(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_config_uses_bundled_webpki_roots_and_builds_client() {
+        let tls = build_tls_config().expect("build rustls config with webpki-roots");
+        assert_eq!(tls.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        assert!(!webpki_roots::TLS_SERVER_ROOTS.is_empty());
+        assert!(shared_client().is_ok());
+    }
 }

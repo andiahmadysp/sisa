@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
 use uuid::Uuid;
 
-use crate::categories::category_label;
+use crate::categories::{UNCATEGORIZED, category_label, is_valid_category};
 use crate::models::{
     BudgetSnapshot, CategoryTotal, DayBar, Entry, NoSpendDay, PeriodSetting, RecurringRule,
     TankMood,
@@ -117,15 +117,28 @@ pub fn recurring_charge_date(
     period_start
 }
 
-/// True if an entry counts toward daily limits and spending charts (PRD Section 8.1 & 8.3).
-/// Estimate placeholders are excluded so unlogged days stay honest (Rp0) unless replaced with a real expense.
-pub fn counts_as_spending(entry: &Entry) -> bool {
+/// True if an entry is money spent, for monthly totals and History (PRD Section 8.3).
+/// Unlike `counts_as_spending` this includes fixed bills once they are charged.
+pub fn counts_in_report(entry: &Entry) -> bool {
     entry.deleted_at.is_none()
         && !entry.excluded_from_stats
         && !entry.is_estimate
-        && entry.recurring_id.is_none()
-        && entry.source != "recurring"
         && entry.category_id.as_deref() != Some("transfer")
+}
+
+/// True if an entry counts toward daily limits (PRD Section 8.1). Fixed bills are already taken off the cap.
+/// Estimate placeholders are excluded so unlogged days stay honest (Rp0) unless replaced with a real expense.
+pub fn counts_as_spending(entry: &Entry) -> bool {
+    counts_in_report(entry) && entry.recurring_id.is_none() && entry.source != "recurring"
+}
+
+/// Total spent between two inclusive ISO dates.
+pub fn report_total(entries: &[Entry], from: &str, to: &str) -> i64 {
+    entries
+        .iter()
+        .filter(|e| counts_in_report(e) && e.spent_on.as_str() >= from && e.spent_on.as_str() <= to)
+        .map(|e| e.amount)
+        .sum()
 }
 
 /// Compute active fixed bills sum for a period (respects `is_active`, `deleted_at`, `effective_from`, `effective_until`).
@@ -478,65 +491,31 @@ pub fn build_week_bars(
     (bars, chart_top, limit_ratio)
 }
 
-/// Build the "Where it went" horizontal bar breakdown: Bills, top 3 categories, Other (PRD 7.5).
-pub fn build_category_breakdown(
-    period_start: NaiveDate,
-    period_end: NaiveDate,
-    fixed_bills: i64,
-    entries: &[Entry],
-) -> Vec<CategoryTotal> {
-    let ps_str = period_start.format("%Y-%m-%d").to_string();
-    let pe_str = period_end.format("%Y-%m-%d").to_string();
+/// Build the "Where it went" rows: every category with spending, largest first (PRD 7.5).
+pub fn build_category_breakdown(entries: &[Entry]) -> Vec<CategoryTotal> {
     let mut totals: HashMap<&str, i64> = HashMap::new();
-    let mut other_total: i64 = 0;
-
-    for e in entries {
-        if !counts_as_spending(e) || e.spent_on < ps_str || e.spent_on > pe_str {
-            continue;
-        }
-        match e.category_id.as_deref() {
-            Some(code) if code != "transfer" => {
-                *totals.entry(code).or_insert(0) += e.amount;
-            }
-            _ => other_total += e.amount,
-        }
+    for e in entries.iter().filter(|e| counts_in_report(e)) {
+        let code = e
+            .category_id
+            .as_deref()
+            .filter(|c| is_valid_category(c))
+            .unwrap_or(UNCATEGORIZED);
+        *totals.entry(code).or_insert(0) += e.amount;
     }
-
-    let bills_var = totals.remove("bills").unwrap_or(0);
-    let bills_sum = fixed_bills + bills_var;
-
-    let mut ranked: Vec<(&str, i64)> = totals.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-
-    let mut out = Vec::new();
-    if bills_sum > 0 {
-        out.push(CategoryTotal {
-            category_id: "bills".to_string(),
-            label: "Bills".to_string(),
-            amount: bills_sum,
-            amount_short: format_short_rp(bills_sum),
-        });
-    }
-    for (idx, (code, amount)) in ranked.into_iter().enumerate() {
-        if idx < 3 {
-            out.push(CategoryTotal {
-                label: category_label(code).unwrap_or("Other").to_string(),
-                category_id: code.to_string(),
-                amount,
-                amount_short: format_short_rp(amount),
-            });
-        } else {
-            other_total += amount;
-        }
-    }
-    if other_total > 0 {
-        out.push(CategoryTotal {
-            category_id: "other".to_string(),
-            label: "Other".to_string(),
-            amount: other_total,
-            amount_short: format_short_rp(other_total),
-        });
-    }
+    let mut out: Vec<CategoryTotal> = totals
+        .into_iter()
+        .map(|(code, amount)| CategoryTotal {
+            category_id: code.to_string(),
+            label: category_label(code).unwrap_or("No category").to_string(),
+            amount,
+            amount_short: format_short_rp(amount),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.amount
+            .cmp(&a.amount)
+            .then_with(|| a.category_id.cmp(&b.category_id))
+    });
     out
 }
 

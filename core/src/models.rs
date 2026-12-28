@@ -161,7 +161,7 @@ pub struct DayBar {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct CategoryTotal {
-    pub category_id: String, // bills | meal | ... | other
+    pub category_id: String, // bills | meal | ... | uncategorized
     pub label: String,
     pub amount: i64,
     pub amount_short: String,
@@ -209,6 +209,7 @@ pub struct HomeSnapshot {
     pub budget: BudgetSnapshot,
     pub gap_days: Vec<String>,
     pub gap_estimate: i64,
+    pub month_spent: i64, // everything paid this period so far, fixed bills included
     pub week_bars: Vec<DayBar>,
     pub chart_top: i64,
     pub limit_ratio: f64,
@@ -222,8 +223,17 @@ pub struct HomeSnapshot {
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MonthSnapshot {
     pub budget: BudgetSnapshot,
+    pub title: String, // "December", or "December 2025" outside the current year
+    pub is_current: bool,
+    pub date_from: String, // YYYY-MM-DD, first day counted
+    pub date_to: String,   // YYYY-MM-DD, last day counted: today or the period end
+    pub total_spent: i64,
+    pub bills_to_come: i64,
+    pub previous_label: String,
+    pub previous_total: Option<i64>, // same number of days into the previous period
+    pub older_date: Option<String>,  // any day in the period before, if there is data
+    pub newer_date: Option<String>,  // any day in the period after, up to today
     pub category_breakdown: Vec<CategoryTotal>,
-    pub recent_entries: Vec<Entry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

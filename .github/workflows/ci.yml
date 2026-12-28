@@ -27,6 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -45,6 +51,8 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -66,7 +74,8 @@ jobs:
           SISA_KEY_PASSWORD: ${{ secrets.SISA_KEY_PASSWORD }}
         run: |
           if [ -n "$SISA_KEYSTORE_BASE64" ]; then
-            echo "$SISA_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            trap 'rm -f app/release.keystore' EXIT
+            printf '%s' "$SISA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > app/release.keystore
             export SISA_KEYSTORE_FILE="$(pwd)/app/release.keystore"
             ./gradlew assembleRelease testDebugUnitTest
           else
