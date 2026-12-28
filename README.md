@@ -19,7 +19,8 @@ Instead of cluttered dashboards, ads, or manual forms, type **`kopi 18`** (or sp
 - **Fast Indonesian text & voice input** — Natural parsing (`kopi 18`, `mie ayam 25,6`, `satu juta koma lima`) with on-device `id-ID` `SpeechRecognizer` and a static Android Quick Tap `Speak` shortcut.
 - **Unified Input + Budget Meter card** — Floats above a GPU-accelerated frosted blur overlay (`Haze`, 0.5x downscaled) showing the item, budget meter bar (with overflow segment), `Today` / `Tomorrow` / `Days left` summary, and an embedded pill input.
 - **Offline-first Rust core** — Shared engine (`core/`) handles money math, compile-time 1,300-keyword categorizer, user rule learning, local SQLite (WAL), and last-write-wins sync over UniFFI.
-- **Clean History & filtering** — Virtualized single-row `LazyColumn`, zero-FFI rupiah formatting while scrolling, 1-row toolbar (`Search`, `Filter` with badge, `By day` ↔ `By name` toggle), payday-aligned **Budget cycle** presets, category filter, and a themed native Material 3 `DateRangePicker`.
+- **Clean History & filtering** — Virtualized single-row `LazyColumn`, zero-FFI rupiah formatting while scrolling, 1-row toolbar (`Search`, `Export`, `Filter` with badge, `By day` ↔ `By name` toggle), payday-aligned **Budget cycle** presets, category filter, and a themed native Material 3 `DateRangePicker`.
+- **Spending report & Excel export** — Totals and categories for one month, several months, a year or any dates, and an `.xlsx` export with options for period, categories, name, amount and sheets.
 - **Self-hostable & private** — Optional Rust Axum + SQLite sync server (`server/`) with Argon2id auth, rate-limit lockout, 90-day sliding hashed sessions, OWASP-safe RFC 4180 CSV export, Docker Compose, Caddy TLS, and online SQLite backup scripts. Zero analytics, zero ads, works 100% offline.
 
 ---
@@ -69,7 +70,7 @@ Migrations always run first:
 ```bash
 export DATABASE_URL=sqlite://data/sisa.db
 cargo run -p sisa_server -- migrate
-cargo run -p sisa_server -- admin reset-password andi "<strong-password>"
+cargo run -p sisa_server -- admin create-user <username> "<strong-password>"
 cargo run -p sisa_server -- serve
 ```
 

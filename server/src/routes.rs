@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sisa_core::budget::normalize_rfc3339_millis;
 use sisa_core::categories::is_valid_category;
@@ -18,11 +20,17 @@ use tokio::sync::OnceCell;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{
-    MAX_FAILED_LOGINS, MAX_PASSWORD_BYTES, expiry_utc_str, generate_session_token,
-    hash_password_async, hash_token, is_timestamp_expired, lockout_until_str, now_utc_str,
-    should_refresh_session, stale_attempt_cutoff_str, verify_password_async,
+    MAX_FAILED_LOGINS, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, expiry_utc_str,
+    generate_session_token, hash_password_async, hash_token, is_timestamp_expired,
+    lockout_until_str, now_utc_str, should_refresh_session, stale_attempt_cutoff_str,
+    verify_password_bounded,
 };
 use crate::db::{current_server_seq, next_server_seq};
+
+const MAX_SYNC_ITEMS: usize = 5_000;
+const MAX_MONEY_AMOUNT: i64 = 10_000_000_000_000;
+const MAX_NAME_CHARS: usize = 200;
+const MAX_KEYWORD_CHARS: usize = 100;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -32,6 +40,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(pool: SqlitePool) -> Self {
+        let download_url = std::env::var("SISA_LATEST_APK_URL")
+            .ok()
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or_default();
         Self {
             pool,
             release_info: Arc::new(ReleaseInfo {
@@ -41,7 +53,7 @@ impl AppState {
                     .ok()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(1),
-                download_url: std::env::var("SISA_LATEST_APK_URL").unwrap_or_default(),
+                download_url,
                 notes: std::env::var("SISA_LATEST_NOTES")
                     .unwrap_or_else(|_| "Initial release".to_string()),
             }),
@@ -59,8 +71,55 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/sync", sync_route)
         .route("/export.csv", get(export_csv))
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    if path.starts_with("/auth/") || path == "/sync" || path == "/export.csv" {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
+
+fn is_valid_iso_date(s: &str) -> bool {
+    s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
+
+fn normalize_sync_ts(raw: &str, max_ts: &str) -> Option<String> {
+    let norm = normalize_rfc3339_millis(raw)?;
+    if norm.as_str() < "2000-01-01T00:00:00.000Z" || norm.as_str() > max_ts {
+        return None;
+    }
+    Some(norm)
+}
+
+fn normalize_optional_deleted_at(raw: Option<String>) -> Result<Option<String>, ()> {
+    match raw {
+        None => Ok(None),
+        Some(s) => normalize_rfc3339_millis(&s).map(Some).ok_or(()),
+    }
+}
+
+fn within_char_limit(s: &str, max: usize) -> bool {
+    s.chars().count() <= max
 }
 
 #[derive(Deserialize)]
@@ -91,16 +150,15 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-async fn dummy_password_hash() -> &'static str {
+async fn dummy_password_hash() -> Option<&'static str> {
     static DUMMY_HASH: OnceCell<String> = OnceCell::const_new();
     DUMMY_HASH
-        .get_or_init(|| async {
-            hash_password_async("sisa-dummy-password-for-timing".to_string())
-                .await
-                .unwrap_or_default()
+        .get_or_try_init(|| async {
+            hash_password_async("sisa-dummy-password-for-timing".to_string()).await
         })
         .await
-        .as_str()
+        .ok()
+        .map(String::as_str)
 }
 
 fn safe_db_error_tag(err: &sqlx::Error) -> String {
@@ -179,32 +237,26 @@ async fn latest_release(State(state): State<AppState>) -> Json<ReleaseInfo> {
 
 async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Response {
     let username = req.username.trim();
-    if username.is_empty() || req.password.is_empty() || req.password.len() > MAX_PASSWORD_BYTES {
+    if username.is_empty()
+        || username.len() > MAX_USERNAME_BYTES
+        || req.password.is_empty()
+        || req.password.len() > MAX_PASSWORD_BYTES
+    {
         return json_error(StatusCode::UNAUTHORIZED, "Invalid username or password");
     }
     let key = username.to_lowercase();
 
-    // Check rate limit lockout (5 failed attempts -> 15 min block). Fail closed on DB errors.
-    let attempt = match sqlx::query(
-        "SELECT failed_count, locked_until FROM login_attempts WHERE username_key = ?1",
-    )
-    .bind(&key)
-    .fetch_optional(&state.pool)
-    .await
-    {
-        Ok(row) => row,
-        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Database error"),
-    };
-    if let Some(attempt) = attempt {
-        let locked_until: Option<String> = attempt.get("locked_until");
-        if let Some(ts) = locked_until
-            && !is_timestamp_expired(&ts)
-        {
+    // Atomically check lockout and reserve an attempt slot before slow Argon2id hashing
+    // to close the concurrent brute-force TOCTOU race. Fail closed on DB errors.
+    match reserve_login_attempt(&state.pool, &key).await {
+        Ok(true) => {}
+        Ok(false) => {
             return json_error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many failed attempts. Try again in 15 minutes.",
             );
         }
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Database error"),
     }
 
     // Match username case-insensitively to stay consistent with `login_attempts.username_key`.
@@ -218,21 +270,33 @@ async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> 
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Database error");
     };
 
-    let valid = match &user_opt {
+    let (real_user, hash_to_verify) = match user_opt {
         Some(row) => {
             let hash: String = row.get("password_hash");
-            verify_password_async(req.password.clone(), hash).await
+            if hash.is_empty() || hash == "!" {
+                let Some(dummy) = dummy_password_hash().await else {
+                    return json_error(StatusCode::SERVICE_UNAVAILABLE, "Busy, try again shortly");
+                };
+                (None, dummy.to_string())
+            } else {
+                (Some(row), hash)
+            }
         }
         None => {
-            // Equalize timing for unknown usernames using a pre-warmed Argon2id hash on blocking pool.
-            let dummy = dummy_password_hash().await.to_string();
-            let _ = verify_password_async(req.password.clone(), dummy).await;
-            false
+            let Some(dummy) = dummy_password_hash().await else {
+                return json_error(StatusCode::SERVICE_UNAVAILABLE, "Busy, try again shortly");
+            };
+            (None, dummy.to_string())
         }
     };
 
+    let Some(verified) = verify_password_bounded(req.password.clone(), hash_to_verify).await else {
+        release_login_attempt(&state.pool, &key).await;
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Busy, try again shortly");
+    };
+    let valid = real_user.is_some() && verified;
+
     if !valid {
-        record_failed_login(&state.pool, &key).await;
         return json_error(StatusCode::UNAUTHORIZED, "Invalid username or password");
     }
 
@@ -247,7 +311,7 @@ async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> 
         .execute(&state.pool)
         .await;
 
-    let user = user_opt.unwrap();
+    let user = real_user.unwrap();
     let user_id: String = user.get("id");
     let canonical_username: String = user.get("username");
     let raw_token = generate_session_token();
@@ -280,11 +344,28 @@ async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> 
         .into_response()
 }
 
-/// Atomic upsert prevents concurrent failed logins from racing past the lockout threshold.
-async fn record_failed_login(pool: &SqlitePool, key: &str) {
+/// Atomically check lockout and reserve an attempt slot before hashing; also prunes stale rows.
+async fn reserve_login_attempt(pool: &SqlitePool, key: &str) -> Result<bool, sqlx::Error> {
     let now = now_utc_str();
     let lock_until = lockout_until_str();
-    let _ = sqlx::query(
+    let stale_cutoff = stale_attempt_cutoff_str();
+    let mut tx = pool.begin().await?;
+    let _ = sqlx::query("DELETE FROM login_attempts WHERE updated_at < ?1")
+        .bind(&stale_cutoff)
+        .execute(&mut *tx)
+        .await;
+    let locked: Option<Option<String>> =
+        sqlx::query_scalar("SELECT locked_until FROM login_attempts WHERE username_key = ?1")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(Some(ts)) = locked
+        && !is_timestamp_expired(&ts)
+    {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    sqlx::query(
         "INSERT INTO login_attempts (username_key, failed_count, locked_until, updated_at)
          VALUES (?1, 1, NULL, ?2)
          ON CONFLICT(username_key) DO UPDATE SET
@@ -303,6 +384,21 @@ async fn record_failed_login(pool: &SqlitePool, key: &str) {
     .bind(&now)
     .bind(MAX_FAILED_LOGINS)
     .bind(&lock_until)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn release_login_attempt(pool: &SqlitePool, key: &str) {
+    let _ = sqlx::query(
+        "UPDATE login_attempts
+         SET failed_count = MAX(0, failed_count - 1),
+             locked_until = CASE WHEN failed_count - 1 < ?2 THEN NULL ELSE locked_until END
+         WHERE username_key = ?1",
+    )
+    .bind(key)
+    .bind(MAX_FAILED_LOGINS)
     .execute(pool)
     .await;
 }
@@ -328,6 +424,15 @@ async fn sync(
         Err(resp) => return resp,
     };
 
+    if payload.period_settings.len() > MAX_SYNC_ITEMS
+        || payload.category_rules.len() > MAX_SYNC_ITEMS
+        || payload.entries.len() > MAX_SYNC_ITEMS
+        || payload.recurring_rules.len() > MAX_SYNC_ITEMS
+        || payload.no_spend_days.len() > MAX_SYNC_ITEMS
+    {
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Sync batch too large");
+    }
+
     let result = apply_sync(&state.pool, &user_id, payload).await;
     match result {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
@@ -343,6 +448,8 @@ async fn apply_sync(
     user_id: &str,
     payload: SyncPayload,
 ) -> Result<SyncResponse, sqlx::Error> {
+    let max_ts = (Utc::now() + chrono::Duration::hours(24))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut tx = pool.begin().await?;
     let has_pushes = payload.settings.is_some()
         || !payload.period_settings.is_empty()
@@ -360,7 +467,9 @@ async fn apply_sync(
 
     // 1. Apply user settings (conditional LWW update in a single statement).
     if let Some(s) = payload.settings
-        && let Some(norm_ts) = normalize_rfc3339_millis(&s.updated_at)
+        && s.monthly_budget
+            .is_none_or(|b| (0..=MAX_MONEY_AMOUNT).contains(&b))
+        && let Some(norm_ts) = normalize_sync_ts(&s.updated_at, &max_ts)
     {
         sqlx::query(
             "UPDATE users SET monthly_budget = ?1, period_start_day = ?2, buffer_percent = ?3,
@@ -379,7 +488,14 @@ async fn apply_sync(
 
     // 2. Apply period settings.
     for p in payload.period_settings {
-        let Some(norm_ts) = normalize_rfc3339_millis(&p.updated_at) else {
+        if !is_valid_iso_date(&p.period_start)
+            || !p
+                .monthly_budget
+                .is_none_or(|b| (0..=MAX_MONEY_AMOUNT).contains(&b))
+        {
+            continue;
+        }
+        let Some(norm_ts) = normalize_sync_ts(&p.updated_at, &max_ts) else {
             continue;
         };
         sqlx::query(
@@ -406,10 +522,13 @@ async fn apply_sync(
 
     // 3. Apply category rules (skip unknown categories so one bad row can't poison the sync batch).
     for r in payload.category_rules {
-        if !is_valid_category(&r.category_id) {
+        if !is_valid_category(&r.category_id)
+            || r.keyword.is_empty()
+            || !within_char_limit(&r.keyword, MAX_KEYWORD_CHARS)
+        {
             continue;
         }
-        let Some(norm_ts) = normalize_rfc3339_millis(&r.updated_at) else {
+        let Some(norm_ts) = normalize_sync_ts(&r.updated_at, &max_ts) else {
             continue;
         };
         sqlx::query(
@@ -432,10 +551,17 @@ async fn apply_sync(
 
     // 4. Apply entries (strict ownership + LWW in a single conditional upsert).
     for e in payload.entries {
-        if e.amount <= 0 {
+        if e.amount <= 0
+            || e.amount > MAX_MONEY_AMOUNT
+            || !is_valid_iso_date(&e.spent_on)
+            || !within_char_limit(&e.name, MAX_NAME_CHARS)
+        {
             continue;
         }
-        let Some(norm_updated) = normalize_rfc3339_millis(&e.updated_at) else {
+        let Some(norm_updated) = normalize_sync_ts(&e.updated_at, &max_ts) else {
+            continue;
+        };
+        let Ok(norm_deleted) = normalize_optional_deleted_at(e.deleted_at) else {
             continue;
         };
         let norm_created =
@@ -471,7 +597,7 @@ async fn apply_sync(
         .bind(&e.source)
         .bind(&norm_created)
         .bind(&norm_updated)
-        .bind(&e.deleted_at)
+        .bind(&norm_deleted)
         .bind(i32::from(e.excluded_from_stats))
         .bind(seq)
         .execute(&mut *tx)
@@ -480,10 +606,18 @@ async fn apply_sync(
 
     // 5. Apply recurring rules.
     for r in payload.recurring_rules {
-        if r.amount <= 0 {
+        if r.amount <= 0
+            || r.amount > MAX_MONEY_AMOUNT
+            || !is_valid_iso_date(&r.effective_from)
+            || !r.effective_until.as_deref().is_none_or(is_valid_iso_date)
+            || !within_char_limit(&r.name, MAX_NAME_CHARS)
+        {
             continue;
         }
-        let Some(norm_updated) = normalize_rfc3339_millis(&r.updated_at) else {
+        let Some(norm_updated) = normalize_sync_ts(&r.updated_at, &max_ts) else {
+            continue;
+        };
+        let Ok(norm_deleted) = normalize_optional_deleted_at(r.deleted_at) else {
             continue;
         };
         let valid_cat = r.category_id.filter(|c| is_valid_category(c));
@@ -515,7 +649,7 @@ async fn apply_sync(
         .bind(&r.effective_from)
         .bind(&r.effective_until)
         .bind(&norm_updated)
-        .bind(&r.deleted_at)
+        .bind(&norm_deleted)
         .bind(seq)
         .execute(&mut *tx)
         .await?;
@@ -523,7 +657,13 @@ async fn apply_sync(
 
     // 6. Apply no-spend days.
     for d in payload.no_spend_days {
-        let Some(norm_updated) = normalize_rfc3339_millis(&d.updated_at) else {
+        if !is_valid_iso_date(&d.day) {
+            continue;
+        }
+        let Some(norm_updated) = normalize_sync_ts(&d.updated_at, &max_ts) else {
+            continue;
+        };
+        let Ok(norm_deleted) = normalize_optional_deleted_at(d.deleted_at) else {
             continue;
         };
         sqlx::query(
@@ -538,14 +678,14 @@ async fn apply_sync(
         .bind(user_id)
         .bind(&d.day)
         .bind(&norm_updated)
-        .bind(&d.deleted_at)
+        .bind(&norm_deleted)
         .bind(seq)
         .execute(&mut *tx)
         .await?;
     }
 
     // 7. Pull all rows newer than `since_seq` scoped strictly to `user_id`.
-    let since = payload.since_seq;
+    let since = payload.since_seq.max(0);
     let latest_seq = current_server_seq(&mut tx).await?;
 
     let settings = sqlx::query(

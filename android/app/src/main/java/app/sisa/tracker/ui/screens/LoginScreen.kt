@@ -52,8 +52,8 @@ fun LoginScreen(
     onContinueOffline: () -> Unit,
 ) {
     val colors = SisaThemeTokens.colors
-    var username by rememberSaveable { mutableStateOf("andi") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
     var showServerField by remember { mutableStateOf(false) }
 
@@ -109,7 +109,11 @@ fun LoginScreen(
             isPassword = true,
             imeAction = ImeAction.Done,
             keyboardType = KeyboardType.Password,
-            onDone = { onSignIn(serverUrl, username, password) },
+            onDone = {
+                if (!isLoading && username.isNotBlank() && password.isNotBlank()) {
+                    onSignIn(serverUrl, username, password)
+                }
+            },
         )
 
         AnimatedVisibility(visible = showServerField) {

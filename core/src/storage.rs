@@ -1,27 +1,56 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::budget::{
-    build_category_breakdown, build_week_bars, compute_budget, compute_gap_estimate,
-    counts_in_report, find_gap_days, fixed_bills_total, is_newer_ts, is_valid_iso_date,
-    now_rfc3339, period_bounds, recurring_charge_date, recurring_entry_id, report_total,
+    build_category_breakdown, build_week_bars, clamp_day_in_month, compute_budget,
+    compute_gap_estimate, counted_total, counts_in_report, find_gap_days, is_fixed_bill,
+    is_newer_ts, is_valid_iso_date, jakarta_today, now_rfc3339, period_bounds,
+    recurring_charge_date, recurring_entry_id, report_category,
 };
 use crate::categories::{
-    UNCATEGORIZED, UserRuleMatcher, categorize_with_matcher, default_categories, is_valid_category,
-    normalize_text,
+    UserRuleMatcher, categorize_with_matcher, default_categories, is_valid_category, normalize_text,
 };
 use crate::export::{CsvEntryRow, write_entries_csv};
 use crate::models::{
-    CategoryInfo, CategoryRule, Entry, HistoryDayGroup, HistoryNameGroup, HistorySnapshot,
-    HomeSnapshot, InputEvent, InputMetricsSummary, InputPreview, MonthSnapshot, NoSpendDay,
-    PeriodSetting, RecurringRule, RepeatChip, SyncPayload, SyncResponse, UserSettings,
+    CategoryInfo, CategoryRule, Entry, EntryFilter, ExportPreview, ExportSheets, HistoryDayGroup,
+    HistoryNameGroup, HistorySnapshot, HomeSnapshot, InputEvent, InputMetricsSummary, InputPreview,
+    NoSpendDay, Period, PeriodSetting, RecurringRule, RepeatChip, SpendingReport, SyncPayload,
+    SyncResponse, UserSettings,
 };
 use crate::money::{SisaError, format_short_plain};
 use crate::parser::{evaluate_voice_candidates_with_matcher, parse_input_with_matcher};
+
+const SPENT_ON_DATES: &str = "Spent on these dates";
+
+/// First day of each period, keyed by day 1 of the calendar month that names it.
+type MonthStarts = HashMap<NaiveDate, NaiveDate>;
+
+fn iso(date: NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
+}
+
+fn parse_iso(date: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+fn month_key(first: NaiveDate) -> String {
+    first.format("%Y-%m").to_string()
+}
+
+/// Sorted, unique calendar months from `YYYY-MM` keys.
+fn parse_months(keys: &[String]) -> Result<Vec<NaiveDate>, SisaError> {
+    let months: Option<BTreeSet<NaiveDate>> = keys
+        .iter()
+        .map(|key| parse_iso(&format!("{key}-01")))
+        .collect();
+    months
+        .map(|m| m.into_iter().collect())
+        .ok_or_else(|| SisaError::InvalidInput("Month must be YYYY-MM".to_string()))
+}
 
 pub struct Store {
     conn: Connection,
@@ -264,6 +293,18 @@ impl Store {
     }
 
     pub fn ensure_local_user(&mut self, user_id: &str, username: &str) -> Result<(), SisaError> {
+        let prev_uid = self.get_meta("active_user_id")?;
+        if let Some(prev) = prev_uid
+            && prev != user_id
+        {
+            // Never reuse the previous account's sync cursor when switching accounts.
+            self.conn
+                .execute(
+                    "DELETE FROM sync_meta WHERE key IN ('server_seq', 'last_synced_at')",
+                    [],
+                )
+                .map_err(map_db)?;
+        }
         let now = now_rfc3339();
         self.conn
             .execute(
@@ -306,7 +347,8 @@ impl Store {
     pub fn clear_for_sign_out(&mut self) -> Result<(), SisaError> {
         self.conn
             .execute_batch(
-                "DELETE FROM sync_meta;
+                "BEGIN IMMEDIATE;
+                 DELETE FROM sync_meta;
                  DELETE FROM entries;
                  DELETE FROM category_rules;
                  DELETE FROM recurring_rules;
@@ -314,7 +356,9 @@ impl Store {
                  DELETE FROM period_settings;
                  DELETE FROM users;
                  DELETE FROM categories;
-                 DELETE FROM input_events;",
+                 DELETE FROM input_events;
+                 DELETE FROM bank_transactions;
+                 COMMIT;",
             )
             .map_err(map_db)?;
         self.invalidate_caches();
@@ -391,16 +435,17 @@ impl Store {
         let (prev_ps, _) = period_bounds(today, prev.period_start_day);
         let prev_month_end = prev_ps - chrono::Duration::days(1);
         let (older_ps, _) = period_bounds(prev_month_end, prev.period_start_day);
-        if prev.monthly_budget.is_some() || prev.buffer_percent != 10 || prev.period_start_day != 1
+        let older_ps_str = older_ps.format("%Y-%m-%d").to_string();
+        if (prev.monthly_budget.is_some()
+            || prev.buffer_percent != 10
+            || prev.period_start_day != 1)
+            && older_ps_str < ps_str
         {
-            self.ensure_period_snapshot_locked(
-                &uid,
-                &older_ps.format("%Y-%m-%d").to_string(),
-                &prev,
-            )?;
+            self.ensure_period_snapshot_locked(&uid, &older_ps_str, &prev)?;
         }
         let prev_ps_str = prev_ps.format("%Y-%m-%d").to_string();
-        if prev_ps_str != ps_str {
+        // Only pin previous settings strictly before the new period_start so they never shadow it.
+        if prev_ps_str < ps_str {
             self.ensure_period_snapshot_locked(&uid, &prev_ps_str, &prev)?;
         }
 
@@ -412,6 +457,7 @@ impl Store {
             )
             .map_err(map_db)?;
 
+        let today_str = today.format("%Y-%m-%d").to_string();
         self.conn
             .execute(
                 "INSERT INTO period_settings (user_id, period_start, monthly_budget, buffer_percent, period_start_day, updated_at, dirty)
@@ -423,6 +469,17 @@ impl Store {
                    updated_at = excluded.updated_at,
                    dirty = 1",
                 params![uid, ps_str, budget, buffer, start_day, now],
+            )
+            .map_err(map_db)?;
+        // Update any existing snapshot between the new period_start and today so it cannot shadow
+        // the newly saved settings (and bump updated_at/dirty so sync propagates it cleanly).
+        self.conn
+            .execute(
+                "UPDATE period_settings
+                 SET monthly_budget = ?1, buffer_percent = ?2, period_start_day = ?3,
+                     updated_at = ?4, dirty = 1
+                 WHERE user_id = ?5 AND period_start > ?6 AND period_start <= ?7",
+                params![budget, buffer, start_day, now, uid, ps_str, today_str],
             )
             .map_err(map_db)?;
 
@@ -557,6 +614,9 @@ impl Store {
                 "Amount must be positive".to_string(),
             ));
         }
+        if amount > crate::money::MAX_RUPIAH {
+            return Err(SisaError::InvalidInput("Amount is too large".to_string()));
+        }
         if !is_valid_iso_date(spent_on) {
             return Err(SisaError::InvalidInput(
                 "Date must be YYYY-MM-DD".to_string(),
@@ -626,12 +686,20 @@ impl Store {
                 "Amount must be positive".to_string(),
             ));
         }
+        if amount > crate::money::MAX_RUPIAH {
+            return Err(SisaError::InvalidInput("Amount is too large".to_string()));
+        }
         if !is_valid_iso_date(spent_on) {
             return Err(SisaError::InvalidInput(
                 "Date must be YYYY-MM-DD".to_string(),
             ));
         }
         let mut entry = self.get_entry(id)?;
+        if (entry.recurring_id.is_some() || entry.source == "recurring") && amount != entry.amount {
+            return Err(SisaError::InvalidInput(
+                "Edit fixed bill amounts in Settings".to_string(),
+            ));
+        }
         let clean_name = if name.trim().is_empty() {
             "Expense".to_string()
         } else {
@@ -781,9 +849,19 @@ impl Store {
                 "Amount must be positive".to_string(),
             ));
         }
+        if amount > crate::money::MAX_RUPIAH {
+            return Err(SisaError::InvalidInput("Amount is too large".to_string()));
+        }
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err(SisaError::InvalidInput("Name cannot be empty".to_string()));
+        }
+        let valid_cat = category_id
+            .filter(|c| crate::categories::is_valid_category(c))
+            .or_else(|| Some("bills".to_string()));
         let uid = self.active_user_id()?;
-        let settings = self.get_user_settings()?;
-        let (ps, _) = period_bounds(today, settings.period_start_day);
+        let effective = self.get_effective_period_setting(today)?;
+        let (ps, _) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -791,16 +869,26 @@ impl Store {
         let now = now_rfc3339();
 
         let existing: Option<RecurringRule> = match id.as_deref() {
-            Some(eid) => self
-                .conn
-                .query_row(
-                    "SELECT id, user_id, name, amount, day_of_month, category_id, is_active, effective_from, effective_until, updated_at, deleted_at
-                     FROM recurring_rules WHERE id = ?1 AND user_id = ?2",
-                    params![eid, uid],
-                    row_to_recurring,
-                )
-                .optional()
-                .map_err(map_db)?,
+            Some(eid) => {
+                let row: Option<RecurringRule> = self
+                    .conn
+                    .query_row(
+                        "SELECT id, user_id, name, amount, day_of_month, category_id, is_active, effective_from, effective_until, updated_at, deleted_at
+                         FROM recurring_rules WHERE id = ?1 AND effective_until IS NULL AND deleted_at IS NULL",
+                        params![eid],
+                        row_to_recurring,
+                    )
+                    .optional()
+                    .map_err(map_db)?;
+                if let Some(ref r) = row
+                    && r.user_id != uid
+                {
+                    return Err(SisaError::InvalidInput(
+                        "Recurring rule belongs to another user".to_string(),
+                    ));
+                }
+                row
+            }
             None => None,
         };
 
@@ -817,16 +905,16 @@ impl Store {
                 old.id
             }
         } else {
-            id.unwrap_or_else(|| Uuid::new_v4().to_string())
+            Uuid::new_v4().to_string()
         };
 
         let rule = RecurringRule {
             id: rule_id.clone(),
             user_id: uid.clone(),
-            name: name.trim().to_string(),
+            name: clean_name.to_string(),
             amount,
             day_of_month: day_of_month.clamp(1, 31),
-            category_id: category_id.or_else(|| Some("bills".to_string())),
+            category_id: valid_cat,
             is_active,
             effective_from: ps_str,
             effective_until: None,
@@ -849,8 +937,8 @@ impl Store {
 
     pub fn delete_recurring_rule(&mut self, id: &str, today: NaiveDate) -> Result<(), SisaError> {
         let uid = self.active_user_id()?;
-        let settings = self.get_user_settings()?;
-        let (ps, _) = period_bounds(today, settings.period_start_day);
+        let effective = self.get_effective_period_setting(today)?;
+        let (ps, _) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -861,7 +949,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, user_id, name, amount, day_of_month, category_id, is_active, effective_from, effective_until, updated_at, deleted_at
-                 FROM recurring_rules WHERE id = ?1 AND user_id = ?2",
+                 FROM recurring_rules WHERE id = ?1 AND user_id = ?2 AND effective_until IS NULL AND deleted_at IS NULL",
                 params![id, uid],
                 row_to_recurring,
             )
@@ -1213,7 +1301,6 @@ impl Store {
         };
         let (week_bars, chart_top, limit_ratio) =
             build_week_bars(today, &setting, &budget, &entries, &gap_days);
-        let month_spent = report_total(&entries, &budget.period_start, &budget.today);
         let repeat_chips = self.repeat_chips_with_amounts(today)?;
         let pending_sync_count = self.pending_sync_count()?;
         let last_synced_at = self.get_meta("last_synced_at")?;
@@ -1228,7 +1315,6 @@ impl Store {
             budget,
             gap_days,
             gap_estimate,
-            month_spent,
             week_bars,
             chart_top,
             limit_ratio,
@@ -1252,99 +1338,217 @@ impl Store {
         Ok(found.is_some())
     }
 
-    /// Report for the period containing `date`, counted up to `today`.
-    pub fn month_snapshot(
+    /// First day of the period named after the calendar month `first` (its day 1).
+    fn month_start(
         &self,
+        first: NaiveDate,
+        cache: &mut MonthStarts,
+    ) -> Result<NaiveDate, SisaError> {
+        if let Some(start) = cache.get(&first) {
+            return Ok(*start);
+        }
+        let last_day = clamp_day_in_month(first.year(), first.month(), 31);
+        let start_day = self
+            .get_effective_period_setting(last_day)?
+            .period_start_day
+            .clamp(1, 31) as u32;
+        let start = clamp_day_in_month(first.year(), first.month(), start_day);
+        cache.insert(first, start);
+        Ok(start)
+    }
+
+    /// Day 1 of the calendar month that names the period containing `date`.
+    fn month_of(&self, date: NaiveDate, cache: &mut MonthStarts) -> Result<NaiveDate, SisaError> {
+        let first = clamp_day_in_month(date.year(), date.month(), 1);
+        if date >= self.month_start(first, cache)? {
+            Ok(first)
+        } else {
+            Ok(first - Months::new(1))
+        }
+    }
+
+    pub fn months_with_entries(&self, today: NaiveDate) -> Result<Vec<String>, SisaError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT spent_on FROM entries
+                 WHERE user_id = ?1 AND deleted_at IS NULL AND spent_on <= ?2",
+            )
+            .map_err(map_db)?;
+        let dates = stmt
+            .query_map(params![self.active_user_id()?, iso(today)], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(map_db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_db)?;
+        let mut cache = MonthStarts::new();
+        let mut months = BTreeSet::from([self.month_of(today, &mut cache)?]);
+        for date in dates.iter().filter_map(|d| parse_iso(d)) {
+            months.insert(self.month_of(date, &mut cache)?);
+        }
+        Ok(months.into_iter().map(month_key).collect())
+    }
+
+    /// Inclusive date ranges to include, or none for all time. Months stop at `today`, and each
+    /// one ends where the next begins, so changing the start day never hides or repeats a day.
+    fn period_ranges(
+        &self,
+        period: &Period,
         today: NaiveDate,
-        date: NaiveDate,
-    ) -> Result<MonthSnapshot, SisaError> {
-        let iso = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
-        let date = date.min(today);
-        let setting = self.get_effective_period_setting(date)?;
-        let (ps, pe) = period_bounds(date, setting.period_start_day);
-        let as_of = pe.min(today);
-        let (from, to) = (iso(ps), iso(as_of));
-        let rules = self.list_all_recurring_rules_for_budget()?;
-        let entries = self.list_active_entries_in_range(&from, &to)?;
+    ) -> Result<Vec<(String, String)>, SisaError> {
+        if !period.months.is_empty() {
+            let mut cache = MonthStarts::new();
+            return parse_months(&period.months)?
+                .into_iter()
+                .map(|first| {
+                    let start = self.month_start(first, &mut cache)?;
+                    let next = self.month_start(first + Months::new(1), &mut cache)?;
+                    Ok((iso(start), iso((next - Days::new(1)).min(today))))
+                })
+                .collect();
+        }
+        let valid = |d: &Option<String>| d.clone().filter(|s| is_valid_iso_date(s));
+        match (valid(&period.date_from), valid(&period.date_to)) {
+            (None, None) => Ok(Vec::new()),
+            (from, to) => Ok(vec![(
+                from.unwrap_or_else(|| "0000-01-01".to_string()),
+                to.unwrap_or_else(|| "9999-12-31".to_string()),
+            )]),
+        }
+    }
 
-        let rules_to_come: Vec<RecurringRule> = rules
-            .iter()
-            .filter(|r| recurring_charge_date(ps, pe, r.day_of_month) > as_of)
-            .cloned()
-            .collect();
-
-        // Compare the same number of days, so a month in progress is not set against a full one.
-        let prev_date = ps - chrono::Duration::days(1);
-        let prev_setting = self.get_effective_period_setting(prev_date)?;
-        let (prev_ps, _) = period_bounds(prev_date, prev_setting.period_start_day);
-        let prev_to = if as_of == pe {
-            prev_date
-        } else {
-            (prev_ps + (as_of - ps)).min(prev_date)
+    /// Short name of a period and the sentence above its total.
+    fn period_title(
+        &self,
+        period: &Period,
+        today: NaiveDate,
+    ) -> Result<(String, String), SisaError> {
+        let months = parse_months(&period.months)?;
+        let this_year = self.month_of(today, &mut MonthStarts::new())?.year();
+        if let [month] = months[..] {
+            let format = if month.year() == this_year {
+                "%B"
+            } else {
+                "%B %Y"
+            };
+            let title = month.format(format).to_string();
+            let label = if month == self.month_of(today, &mut MonthStarts::new())? {
+                "Spent this month".to_string()
+            } else {
+                format!("Spent in {title}")
+            };
+            return Ok((title, label));
+        }
+        if let (Some(first), Some(last)) = (months.first(), months.last()) {
+            let year = first.year();
+            let same_year = year == last.year();
+            let prefix = format!("{year}-");
+            let whole_year = same_year
+                && self
+                    .months_with_entries(today)?
+                    .iter()
+                    .filter(|m| m.starts_with(&prefix))
+                    .all(|m| months.iter().any(|picked| month_key(*picked) == *m));
+            if whole_year {
+                let label = if year == this_year {
+                    "Spent this year".to_string()
+                } else {
+                    format!("Spent in {year}")
+                };
+                return Ok((year.to_string(), label));
+            }
+            let label = format!("Spent in {} months", months.len());
+            let in_a_row = months.windows(2).all(|w| w[0] + Months::new(1) == w[1]);
+            let suffix = if year == this_year {
+                String::new()
+            } else {
+                format!(" {year}")
+            };
+            let title = if in_a_row && same_year {
+                format!("{} – {}{suffix}", first.format("%b"), last.format("%b"))
+            } else if in_a_row {
+                format!("{} – {}", first.format("%b %Y"), last.format("%b %Y"))
+            } else if same_year && months.len() <= 3 {
+                let names: Vec<String> =
+                    months.iter().map(|m| m.format("%b").to_string()).collect();
+                format!("{}{suffix}", names.join(", "))
+            } else {
+                format!("{} months", months.len())
+            };
+            return Ok((title, label));
+        }
+        let day = |d: &Option<String>| {
+            d.as_deref().and_then(parse_iso).map(|d| {
+                let format = if d.year() == today.year() {
+                    "%-d %b"
+                } else {
+                    "%-d %b %Y"
+                };
+                d.format(format).to_string()
+            })
         };
-        let (prev_from, prev_to) = (iso(prev_ps), iso(prev_to));
-        let prev_entries = self.list_active_entries_in_range(&prev_from, &prev_to)?;
-
-        let title_format = if ps.year() == today.year() {
-            "%B"
-        } else {
-            "%B %Y"
-        };
-        Ok(MonthSnapshot {
-            budget: compute_budget(as_of, &setting, &rules, &entries, 0),
-            title: ps.format(title_format).to_string(),
-            is_current: pe >= today,
-            total_spent: report_total(&entries, &from, &to),
-            bills_to_come: fixed_bills_total(ps, pe, &rules_to_come),
-            previous_label: prev_ps.format("%B").to_string(),
-            previous_total: Some(report_total(&prev_entries, &prev_from, &prev_to))
-                .filter(|t| *t > 0),
-            older_date: self.has_active_entry_before(&from)?.then(|| iso(prev_date)),
-            newer_date: (pe < today).then(|| iso(pe + chrono::Duration::days(1))),
-            category_breakdown: build_category_breakdown(&entries),
-            date_from: from,
-            date_to: to,
+        Ok(match (day(&period.date_from), day(&period.date_to)) {
+            (None, None) => ("All time".to_string(), "Spent in total".to_string()),
+            (Some(from), Some(to)) if from == to => (from, "Spent that day".to_string()),
+            (Some(from), Some(to)) => (format!("{from} – {to}"), SPENT_ON_DATES.to_string()),
+            (Some(from), None) => (format!("From {from}"), SPENT_ON_DATES.to_string()),
+            (None, Some(to)) => (format!("Until {to}"), SPENT_ON_DATES.to_string()),
         })
     }
 
-    fn has_active_entry_before(&self, iso_date: &str) -> Result<bool, SisaError> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM entries
-                 WHERE user_id = ?1 AND deleted_at IS NULL AND spent_on < ?2)",
-                params![self.active_user_id()?, iso_date],
-                |r| r.get(0),
-            )
-            .map_err(map_db)
+    /// Spending for `period`, or for the current month when it is not given.
+    pub fn spending_report(
+        &self,
+        period: Option<Period>,
+        today: NaiveDate,
+    ) -> Result<SpendingReport, SisaError> {
+        let period = match period {
+            Some(period) => period,
+            None => Period {
+                months: vec![month_key(self.month_of(today, &mut MonthStarts::new())?)],
+                ..Period::default()
+            },
+        };
+        let (title, label) = self.period_title(&period, today)?;
+        let filter = EntryFilter {
+            period,
+            ..EntryFilter::default()
+        };
+        let entries = self.list_active_entries_filtered(&filter, today)?;
+        Ok(SpendingReport {
+            title,
+            label,
+            total_spent: counted_total(&entries),
+            category_breakdown: build_category_breakdown(&entries),
+            period: filter.period,
+        })
     }
 
     fn list_active_entries_filtered(
         &self,
-        query: &str,
-        date_from: Option<&str>,
-        date_to: Option<&str>,
-        category_id: Option<&str>,
+        filter: &EntryFilter,
+        today: NaiveDate,
     ) -> Result<Vec<Entry>, SisaError> {
-        let uid = self.active_user_id()?;
-        let trimmed = query.trim();
+        let trimmed = filter.query.trim();
         let mut sql = String::from(
             "SELECT id, user_id, name, amount, category_id, spent_on, recurring_id,
                     is_estimate, source, created_at, updated_at, deleted_at, excluded_from_stats
              FROM entries
              WHERE user_id = ?1 AND deleted_at IS NULL",
         );
-        let mut bind_vals: Vec<String> = vec![uid];
-        if let Some(from) = date_from.filter(|s| is_valid_iso_date(s)) {
-            bind_vals.push(from.to_string());
-            sql.push_str(&format!(" AND spent_on >= ?{}", bind_vals.len()));
+        let mut bind_vals: Vec<String> = vec![self.active_user_id()?];
+        let mut any_range = Vec::new();
+        for (from, to) in self.period_ranges(&filter.period, today)? {
+            any_range.push(format!(
+                "spent_on BETWEEN ?{} AND ?{}",
+                bind_vals.len() + 1,
+                bind_vals.len() + 2
+            ));
+            bind_vals.extend([from, to]);
         }
-        if let Some(to) = date_to.filter(|s| is_valid_iso_date(s)) {
-            bind_vals.push(to.to_string());
-            sql.push_str(&format!(" AND spent_on <= ?{}", bind_vals.len()));
-        }
-        if let Some(cat) = category_id.filter(|c| is_valid_category(c)) {
-            bind_vals.push(cat.to_string());
-            sql.push_str(&format!(" AND category_id = ?{}", bind_vals.len()));
+        if !any_range.is_empty() {
+            sql.push_str(&format!(" AND ({})", any_range.join(" OR ")));
         }
         if !trimmed.is_empty() {
             let escaped = trimmed
@@ -1365,28 +1569,26 @@ impl Store {
             .query_map(rusqlite::params_from_iter(bind_vals.iter()), row_to_entry)
             .map_err(map_db)?;
         let mut entries = rows.collect::<Result<Vec<_>, _>>().map_err(map_db)?;
-        if category_id == Some(UNCATEGORIZED) {
-            entries.retain(|e| !e.category_id.as_deref().is_some_and(is_valid_category));
-        }
+        entries.retain(|e| {
+            (filter.category_ids.is_empty()
+                || filter.category_ids.iter().any(|c| c == report_category(e)))
+                && filter.min_amount.is_none_or(|min| e.amount >= min)
+                && filter.max_amount.is_none_or(|max| e.amount <= max)
+                && !(filter.skip_fixed_bills && is_fixed_bill(e))
+                && !(filter.skip_uncounted && !counts_in_report(e))
+        });
         Ok(entries)
     }
 
     /// Single-query filtered history returning grouped day/name views plus spending totals.
     pub fn history_filtered(
         &self,
-        query: &str,
-        date_from: Option<&str>,
-        date_to: Option<&str>,
-        category_id: Option<&str>,
+        filter: &EntryFilter,
         today: NaiveDate,
     ) -> Result<HistorySnapshot, SisaError> {
-        let entries = self.list_active_entries_filtered(query, date_from, date_to, category_id)?;
+        let entries = self.list_active_entries_filtered(filter, today)?;
         let entry_count = entries.len() as i64;
-        let total_spent: i64 = entries
-            .iter()
-            .filter(|e| counts_in_report(e))
-            .map(|e| e.amount)
-            .sum();
+        let total_spent = counted_total(&entries);
         let name_groups = group_entries_by_name(&entries);
         let day_groups = group_entries_by_day(entries, today);
         Ok(HistorySnapshot {
@@ -1403,13 +1605,61 @@ impl Store {
         today: NaiveDate,
     ) -> Result<Vec<HistoryDayGroup>, SisaError> {
         // Keep imported entries marked `excluded_from_stats` visible in History per PRD §8.3.
-        let entries = self.list_active_entries_filtered(query, None, None, None)?;
-        Ok(group_entries_by_day(entries, today))
+        let filter = EntryFilter {
+            query: query.to_string(),
+            ..EntryFilter::default()
+        };
+        Ok(self.history_filtered(&filter, today)?.day_groups)
     }
 
     pub fn history_by_name(&self, query: &str) -> Result<Vec<HistoryNameGroup>, SisaError> {
-        let entries = self.list_active_entries_filtered(query, None, None, None)?;
+        let filter = EntryFilter {
+            query: query.to_string(),
+            ..EntryFilter::default()
+        };
+        let entries = self.list_active_entries_filtered(&filter, jakarta_today())?;
         Ok(group_entries_by_name(&entries))
+    }
+
+    pub fn export_preview(
+        &self,
+        filter: &EntryFilter,
+        today: NaiveDate,
+    ) -> Result<ExportPreview, SisaError> {
+        let entries = self.list_active_entries_filtered(filter, today)?;
+        Ok(ExportPreview {
+            title: self.period_title(&filter.period, today)?.0,
+            entry_count: entries.len() as i64,
+            total_spent: counted_total(&entries),
+        })
+    }
+
+    pub fn export_xlsx(
+        &self,
+        filter: &EntryFilter,
+        sheets: &ExportSheets,
+        today: NaiveDate,
+    ) -> Result<Vec<u8>, SisaError> {
+        let entries = self.list_active_entries_filtered(filter, today)?;
+        let mut cache = MonthStarts::new();
+        let mut months = HashMap::new();
+        for date in entries.iter().filter_map(|e| parse_iso(&e.spent_on)) {
+            months.insert(date, self.month_of(date, &mut cache)?);
+        }
+        let counted: Vec<Entry> = entries
+            .iter()
+            .filter(|e| counts_in_report(e))
+            .cloned()
+            .collect();
+        crate::xlsx::build(&crate::xlsx::Export {
+            title: self.period_title(&filter.period, today)?.0,
+            filter,
+            sheets,
+            today,
+            by_name: group_entries_by_name(&counted),
+            entries: &entries,
+            months: &months,
+        })
     }
 
     pub fn export_csv(&self) -> Result<String, SisaError> {
@@ -1576,6 +1826,26 @@ impl Store {
         resp: &SyncResponse,
     ) -> Result<i64, SisaError> {
         let uid = self.active_user_id()?;
+        self.apply_sync_response_for(&uid, pushed_payload, resp)
+    }
+
+    pub fn apply_sync_response_for(
+        &mut self,
+        expected_uid: &str,
+        pushed_payload: &SyncPayload,
+        resp: &SyncResponse,
+    ) -> Result<i64, SisaError> {
+        let uid = self.active_user_id()?;
+        if uid != expected_uid {
+            // Account changed while /sync was in flight; discard stale response so data never mixes.
+            return Err(SisaError::Unauthorized(
+                "Account changed during sync".to_string(),
+            ));
+        }
+        let prev_seq: i64 = self
+            .get_meta("server_seq")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         let synced_at = now_rfc3339();
         let mut pulled = 0i64;
 
@@ -1704,6 +1974,14 @@ impl Store {
             }
         }
         for e in &resp.entries {
+            if e.user_id != uid
+                || e.amount <= 0
+                || e.amount > crate::money::MAX_RUPIAH
+                || !is_valid_iso_date(&e.spent_on)
+                || crate::budget::parse_rfc3339_utc(&e.updated_at).is_none()
+            {
+                continue;
+            }
             let local_ts: Option<String> = tx
                 .query_row(
                     "SELECT updated_at FROM entries WHERE id = ?1 AND user_id = ?2",
@@ -1721,6 +1999,15 @@ impl Store {
             }
         }
         for r in &resp.recurring_rules {
+            if r.user_id != uid
+                || r.amount <= 0
+                || r.amount > crate::money::MAX_RUPIAH
+                || !is_valid_iso_date(&r.effective_from)
+                || !r.effective_until.as_deref().is_none_or(is_valid_iso_date)
+                || crate::budget::parse_rfc3339_utc(&r.updated_at).is_none()
+            {
+                continue;
+            }
             let local_ts: Option<String> = tx
                 .query_row(
                     "SELECT updated_at FROM recurring_rules WHERE id = ?1 AND user_id = ?2",
@@ -1738,6 +2025,12 @@ impl Store {
             }
         }
         for d in &resp.no_spend_days {
+            if d.user_id != uid
+                || !is_valid_iso_date(&d.day)
+                || crate::budget::parse_rfc3339_utc(&d.updated_at).is_none()
+            {
+                continue;
+            }
             let local_ts: Option<String> = tx
                 .query_row(
                     "SELECT updated_at FROM no_spend_days WHERE user_id = ?1 AND day = ?2",
@@ -1764,7 +2057,8 @@ impl Store {
             }
         }
 
-        set_meta_on(&tx, "server_seq", &resp.server_seq.to_string())?;
+        let next_seq = resp.server_seq.max(prev_seq).max(0);
+        set_meta_on(&tx, "server_seq", &next_seq.to_string())?;
         set_meta_on(&tx, "last_synced_at", &synced_at)?;
         tx.commit().map_err(map_db)?;
         self.invalidate_caches();
@@ -1861,7 +2155,8 @@ fn upsert_entry_row_on(conn: &Connection, entry: &Entry, dirty: bool) -> Result<
            updated_at = excluded.updated_at,
            deleted_at = excluded.deleted_at,
            excluded_from_stats = excluded.excluded_from_stats,
-           dirty = excluded.dirty",
+           dirty = excluded.dirty
+         WHERE entries.user_id = excluded.user_id",
         params![
             entry.id,
             entry.user_id,
@@ -1902,7 +2197,8 @@ fn upsert_recurring_row_on(
            effective_until = excluded.effective_until,
            updated_at = excluded.updated_at,
            deleted_at = excluded.deleted_at,
-           dirty = excluded.dirty",
+           dirty = excluded.dirty
+         WHERE recurring_rules.user_id = excluded.user_id",
         params![
             rule.id,
             rule.user_id,
@@ -1963,6 +2259,7 @@ fn map_db(err: rusqlite::Error) -> SisaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::categories::UNCATEGORIZED;
 
     #[test]
     fn editing_category_learns_user_rule_and_undo_restores_entry() {
@@ -2140,11 +2437,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.month_snapshot(nov, nov).unwrap().budget.fixed_bills,
+            store.home_snapshot(nov, 0).unwrap().budget.fixed_bills,
             750_000
         );
         assert_eq!(
-            store.month_snapshot(dec, dec).unwrap().budget.fixed_bills,
+            store.home_snapshot(dec, 0).unwrap().budget.fixed_bills,
             900_000
         );
 
@@ -2326,24 +2623,22 @@ mod tests {
             )
             .unwrap();
 
-        let dec_only = store
-            .history_filtered("", Some("2026-12-01"), Some("2026-12-31"), None, dec)
-            .unwrap();
-        assert_eq!(dec_only.entry_count, 3);
+        let december = Period {
+            months: vec!["2026-12".into()],
+            ..Period::default()
+        };
+        let mut filter = EntryFilter {
+            period: december,
+            ..EntryFilter::default()
+        };
+        let found = store.history_filtered(&filter, day("2026-12-31")).unwrap();
+        assert_eq!(found.entry_count, 3);
         // Transfer is visible in history yet excluded from spending total.
-        assert_eq!(dec_only.total_spent, 45_000);
+        assert_eq!(found.total_spent, 45_000);
 
-        let dec_coffee = store
-            .history_filtered(
-                "",
-                Some("2026-12-01"),
-                Some("2026-12-31"),
-                Some("coffee"),
-                dec,
-            )
-            .unwrap();
-        assert_eq!(dec_coffee.entry_count, 1);
-        assert_eq!(dec_coffee.total_spent, 20_000);
+        filter.category_ids = vec!["coffee".into()];
+        let coffee = store.history_filtered(&filter, dec).unwrap();
+        assert_eq!((coffee.entry_count, coffee.total_spent), (1, 20_000));
     }
 
     fn report_store() -> Store {
@@ -2362,8 +2657,28 @@ mod tests {
             .unwrap();
     }
 
+    fn months(keys: &[&str]) -> Period {
+        Period {
+            months: keys.iter().map(|k| k.to_string()).collect(),
+            ..Period::default()
+        }
+    }
+
+    fn dates(from: &str, to: &str) -> Period {
+        Period {
+            date_from: Some(from.into()),
+            date_to: Some(to.into()),
+            ..Period::default()
+        }
+    }
+
+    fn names(store: &Store, period: Period, today: NaiveDate) -> (String, String, i64) {
+        let r = store.spending_report(Some(period), today).unwrap();
+        (r.title, r.label, r.total_spent)
+    }
+
     #[test]
-    fn month_report_total_matches_history_and_home() {
+    fn report_total_matches_history() {
         let mut store = report_store();
         let today = day("2026-12-17");
         store
@@ -2377,88 +2692,281 @@ mod tests {
         spend(&mut store, 40_000, Some("coffee"), "2026-12-05");
         spend(&mut store, 60_000, None, "2026-12-17");
         spend(&mut store, 500_000, Some("transfer"), "2026-12-06");
+        spend(&mut store, 11_000, Some("coffee"), "2026-11-05");
 
-        let month = store.month_snapshot(today, today).unwrap();
-        assert_eq!(month.total_spent, 850_000);
-        assert_eq!(month.bills_to_come, 150_000);
-        // Spent, still to be billed and left always add up to the cap.
+        let report = store.spending_report(None, today).unwrap();
         assert_eq!(
-            month.total_spent + month.bills_to_come + month.budget.left_month,
-            2_500_000
+            (report.title.as_str(), report.total_spent),
+            ("December", 850_000)
         );
-        assert_eq!(
-            store.home_snapshot(today, 0).unwrap().month_spent,
-            month.total_spent
-        );
-        let codes: Vec<&str> = month
+        assert_eq!(report.label, "Spent this month");
+        let codes: Vec<&str> = report
             .category_breakdown
             .iter()
             .map(|c| c.category_id.as_str())
             .collect();
         assert_eq!(codes, ["bills", UNCATEGORIZED, "coffee"]);
-        for cat in &month.category_breakdown {
-            let history = store
-                .history_filtered(
-                    "",
-                    Some(&month.date_from),
-                    Some(&month.date_to),
-                    Some(&cat.category_id),
-                    today,
-                )
-                .unwrap();
+        for cat in &report.category_breakdown {
+            let filter = EntryFilter {
+                period: report.period.clone(),
+                category_ids: vec![cat.category_id.clone()],
+                ..EntryFilter::default()
+            };
+            let history = store.history_filtered(&filter, today).unwrap();
             assert_eq!(history.total_spent, cat.amount, "{}", cat.category_id);
         }
     }
 
     #[test]
-    fn month_report_compares_the_same_days_and_browses_periods() {
+    fn report_adds_up_the_picked_months_once() {
         let mut store = report_store();
-        spend(&mut store, 10_000, Some("meal"), "2026-11-10");
-        spend(&mut store, 90_000, Some("meal"), "2026-11-20");
-        spend(&mut store, 30_000, Some("meal"), "2026-12-02");
         let today = day("2026-12-17");
+        spend(&mut store, 1_000, Some("meal"), "2025-11-30");
+        spend(&mut store, 10_000, Some("meal"), "2026-01-31");
+        spend(&mut store, 200_000, Some("meal"), "2026-10-01");
+        spend(&mut store, 3_000_000, Some("coffee"), "2026-12-17");
 
-        let dec = store.month_snapshot(today, today).unwrap();
-        assert!(dec.is_current && dec.newer_date.is_none());
-        assert_eq!(dec.previous_total, Some(10_000));
-
-        let older = day(dec.older_date.as_deref().unwrap());
-        let nov = store.month_snapshot(today, older).unwrap();
-        assert_eq!((nov.title.as_str(), nov.total_spent), ("November", 100_000));
-        assert!(!nov.is_current);
-        assert_eq!((nov.previous_total, nov.older_date), (None, None));
-        assert_eq!(nov.newer_date.as_deref(), Some("2026-12-01"));
-
-        // Closed months compare in full, and other years carry the year.
-        let january = day("2027-01-05");
-        let dec = store.month_snapshot(january, today).unwrap();
-        assert_eq!(dec.previous_total, Some(100_000));
-        assert_eq!(dec.title, "December 2026");
+        assert_eq!(
+            store.months_with_entries(today).unwrap(),
+            ["2025-11", "2026-01", "2026-10", "2026-12"]
+        );
+        let check = |period, title: &str, label: &str, total| {
+            assert_eq!(
+                names(&store, period, today),
+                (title.to_string(), label.to_string(), total)
+            );
+        };
+        // Months between the picked ones stay out, and a month picked twice counts once.
+        check(
+            months(&["2026-12", "2026-01", "2026-12"]),
+            "Jan, Dec",
+            "Spent in 2 months",
+            3_010_000,
+        );
+        check(
+            months(&["2026-10", "2026-11", "2026-12"]),
+            "Oct – Dec",
+            "Spent in 3 months",
+            3_200_000,
+        );
+        check(
+            months(&["2026-01", "2026-10", "2026-12"]),
+            "2026",
+            "Spent this year",
+            3_210_000,
+        );
+        check(
+            months(&["2025-11"]),
+            "November 2025",
+            "Spent in November 2025",
+            1_000,
+        );
+        check(
+            months(&["2025-12", "2026-01"]),
+            "Dec 2025 – Jan 2026",
+            "Spent in 2 months",
+            10_000,
+        );
+        check(
+            dates("2026-01-31", "2026-10-01"),
+            "31 Jan – 1 Oct",
+            "Spent on these dates",
+            210_000,
+        );
+        check(
+            dates("2026-10-01", "2026-10-01"),
+            "1 Oct",
+            "Spent that day",
+            200_000,
+        );
+        check(Period::default(), "All time", "Spent in total", 3_211_000);
+        assert!(
+            store
+                .spending_report(Some(months(&["2026-13"])), today)
+                .is_err()
+        );
     }
 
     #[test]
-    fn month_report_handles_short_months_custom_start_and_empty_data() {
+    fn changing_the_start_day_never_hides_or_repeats_a_day() {
         let mut store = report_store();
-        let mar30 = day("2026-03-30");
-        let empty = store.month_snapshot(mar30, mar30).unwrap();
-        assert_eq!((empty.total_spent, empty.older_date), (0, None));
-        assert!(empty.category_breakdown.is_empty());
-
-        spend(&mut store, 5_000, Some("meal"), "2026-02-28");
-        let march = store.month_snapshot(mar30, mar30).unwrap();
-        assert_eq!(march.previous_total, Some(5_000));
-
-        let mut store = report_store();
-        let today = day("2026-12-10");
         store
             .update_settings(None, 10, 25, day("2026-11-26"))
             .unwrap();
-        spend(&mut store, 7_000, Some("meal"), "2026-11-25");
-        spend(&mut store, 8_000, Some("meal"), "2026-11-24");
-        let month = store.month_snapshot(today, today).unwrap();
+        for (amount, on) in [
+            (1, "2026-10-31"),
+            (20, "2026-11-01"),
+            (300, "2026-11-24"),
+            (4_000, "2026-11-25"),
+            (50_000, "2026-12-10"),
+        ] {
+            spend(&mut store, amount, Some("meal"), on);
+        }
+        let today = day("2026-12-10");
+        // The period that started on 25 November is the current one.
+        let current = store.spending_report(None, today).unwrap();
         assert_eq!(
-            (month.date_from.as_str(), month.total_spent),
-            ("2026-11-25", 7_000)
+            (current.title.as_str(), current.total_spent),
+            ("November", 54_000)
         );
+        let picked = store.months_with_entries(today).unwrap();
+        let sum: i64 = picked
+            .iter()
+            .map(|m| names(&store, months(&[m]), today).2)
+            .sum();
+        assert_eq!(sum, 54_321);
+        let all: Vec<&str> = picked.iter().map(String::as_str).collect();
+        assert_eq!(names(&store, months(&all), today).2, 54_321);
+
+        let empty = report_store();
+        let report = empty.spending_report(None, day("2026-02-28")).unwrap();
+        assert_eq!(report.total_spent, 0);
+        assert!(report.category_breakdown.is_empty());
+        assert_eq!(empty.months_with_entries(today).unwrap(), ["2026-12"]);
+    }
+
+    #[test]
+    fn export_filters_match_the_preview() {
+        let mut store = report_store();
+        let today = day("2026-12-17");
+        store
+            .save_recurring_rule(None, "Kos", 750_000, 1, None, true, today)
+            .unwrap();
+        store.materialize_recurring_for_period(today).unwrap();
+        spend(&mut store, 20_000, Some("coffee"), "2026-12-05");
+        spend(&mut store, 90_000, None, "2026-12-06");
+        spend(&mut store, 500_000, Some("transfer"), "2026-12-06");
+        let count = |filter: EntryFilter| {
+            let p = store.export_preview(&filter, today).unwrap();
+            (p.entry_count, p.total_spent)
+        };
+        let all = EntryFilter::default;
+        assert_eq!(count(all()), (4, 860_000));
+        assert_eq!(
+            count(EntryFilter {
+                skip_uncounted: true,
+                ..all()
+            }),
+            (3, 860_000)
+        );
+        assert_eq!(
+            count(EntryFilter {
+                skip_fixed_bills: true,
+                ..all()
+            }),
+            (3, 110_000)
+        );
+        let amounts = EntryFilter {
+            min_amount: Some(20_000),
+            max_amount: Some(90_000),
+            ..all()
+        };
+        assert_eq!(count(amounts), (2, 110_000));
+        let two = EntryFilter {
+            category_ids: vec!["coffee".into(), UNCATEGORIZED.into()],
+            ..all()
+        };
+        assert_eq!(count(two), (2, 110_000));
+    }
+
+    /// Set SISA_XLSX_OUT to keep the file and open it in a spreadsheet app.
+    #[test]
+    fn export_xlsx_builds_a_workbook() {
+        let mut store = report_store();
+        let today = day("2026-12-17");
+        for (name, amount, category, on) in [
+            ("Latte", 28_000, Some("coffee"), "2026-12-15"),
+            ("latte", 30_000, Some("coffee"), "2026-11-02"),
+            (
+                "=HYPERLINK(\"http://x\")",
+                45_000,
+                Some("meal"),
+                "2026-12-16",
+            ),
+            ("Lunch", 35_000, None, "2026-10-09"),
+            ("Cash", 500_000, Some("transfer"), "2026-12-01"),
+        ] {
+            store
+                .add_entry(name, amount, category.map(Into::into), on, "text", false)
+                .unwrap();
+        }
+        let sheets = ExportSheets {
+            by_category: true,
+            by_month: true,
+            by_name: true,
+        };
+        let bytes = store
+            .export_xlsx(&EntryFilter::default(), &sheets, today)
+            .unwrap();
+        assert!(bytes.starts_with(b"PK"));
+        if let Ok(path) = std::env::var("SISA_XLSX_OUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        // Nothing matching still makes a valid file.
+        let none = EntryFilter {
+            query: "nothing".into(),
+            ..EntryFilter::default()
+        };
+        assert!(store.export_xlsx(&none, &sheets, today).is_ok());
+    }
+
+    #[test]
+    fn settings_change_earlier_start_day_is_not_shadowed_and_sync_uid_isolated() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("user_a", "a").unwrap();
+        store
+            .update_settings(Some(2_000_000), 10, 1, day("2026-12-01"))
+            .unwrap();
+        store
+            .update_settings(Some(3_000_000), 20, 25, day("2026-12-10"))
+            .unwrap();
+        let eff = store
+            .get_effective_period_setting(day("2026-12-10"))
+            .unwrap();
+        assert_eq!(eff.monthly_budget, Some(3_000_000));
+        assert_eq!(eff.buffer_percent, 20);
+        assert_eq!(eff.period_start_day, 25);
+
+        let payload = store.build_sync_payload().unwrap();
+        let mut resp = SyncResponse {
+            server_seq: 10,
+            settings: None,
+            period_settings: vec![],
+            category_rules: vec![],
+            entries: vec![Entry {
+                id: "foreign-entry".into(),
+                user_id: "user_b".into(),
+                name: "Leak".into(),
+                amount: 10_000,
+                category_id: Some("coffee".into()),
+                spent_on: "2026-12-10".into(),
+                recurring_id: None,
+                is_estimate: false,
+                source: "text".into(),
+                created_at: "2026-12-10T01:00:00.000Z".into(),
+                updated_at: "2026-12-10T01:00:00.000Z".into(),
+                deleted_at: None,
+                excluded_from_stats: false,
+            }],
+            recurring_rules: vec![],
+            no_spend_days: vec![],
+        };
+        assert!(
+            store
+                .apply_sync_response_for("user_b", &payload, &resp)
+                .is_err()
+        );
+        let pulled = store
+            .apply_sync_response_for("user_a", &payload, &resp)
+            .unwrap();
+        assert_eq!(pulled, 0);
+        assert_eq!(store.get_meta("server_seq").unwrap().as_deref(), Some("10"));
+
+        // Stale server_seq must not rewind cursor.
+        resp.server_seq = 2;
+        store
+            .apply_sync_response_for("user_a", &payload, &resp)
+            .unwrap();
+        assert_eq!(store.get_meta("server_seq").unwrap().as_deref(), Some("10"));
     }
 }

@@ -118,6 +118,7 @@ object SisaGlyphs {
     const val Search = "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.35-4.35"
     const val Close = "M18 6 6 18M6 6l12 12"
     const val Filter = "M4 6h16l-6 7v5l-4 2v-7Z"
+    const val Export = "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"
     const val ViewByDay = "M5 5h14v14H5ZM8 3v4M16 3v4M5 10h14"
     const val ViewByName = "M4 7h11M4 12h16M4 17h8"
     val EstimateIcon: ImageVector by lazy(LazyThreadSafetyMode.PUBLICATION) { strokeVector(Estimate, 2f) }

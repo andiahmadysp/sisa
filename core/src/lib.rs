@@ -8,6 +8,8 @@ pub mod parser;
 pub mod storage;
 #[cfg(feature = "sync")]
 pub mod sync;
+#[cfg(feature = "storage")]
+mod xlsx;
 
 #[cfg(feature = "ffi")]
 mod ffi_impl {
@@ -19,9 +21,10 @@ mod ffi_impl {
     use crate::budget::{jakarta_today, now_rfc3339};
     use crate::categories;
     use crate::models::{
-        AuthSession, CategoryInfo, Entry, HistoryDayGroup, HistoryNameGroup, HistorySnapshot,
-        HomeSnapshot, InputEvent, InputMetricsSummary, InputPreview, MonthSnapshot, ParseResult,
-        RecurringRule, ReleaseInfo, SyncResult, UserSettings, VoiceEvalResult,
+        AuthSession, CategoryInfo, Entry, EntryFilter, ExportPreview, ExportSheets,
+        HistoryDayGroup, HistoryNameGroup, HistorySnapshot, HomeSnapshot, InputEvent,
+        InputMetricsSummary, InputPreview, ParseResult, Period, RecurringRule, ReleaseInfo,
+        SpendingReport, SyncResult, UserSettings, VoiceEvalResult,
     };
     use crate::money::{SisaError, floor500, format_rp, format_short_plain, format_short_rp};
     use crate::storage::Store;
@@ -118,7 +121,11 @@ mod ffi_impl {
             base_url: String,
             token: String,
         ) -> Result<SyncResult, SisaError> {
-            let payload = self.lock()?.build_sync_payload()?;
+            let (sync_uid, payload) = {
+                let store = self.lock()?;
+                let uid = store.active_user_id()?;
+                (uid, store.build_sync_payload()?)
+            };
             let pushed = i64::from(payload.settings.is_some())
                 + payload.period_settings.len() as i64
                 + payload.category_rules.len() as i64
@@ -127,7 +134,9 @@ mod ffi_impl {
                 + payload.no_spend_days.len() as i64;
             // Mutex is released before blocking HTTP request so offline logging never freezes.
             let body = sync::push_sync_payload(&base_url, &token, &payload)?;
-            let pulled = self.lock()?.apply_sync_response(&payload, &body)?;
+            let pulled = self
+                .lock()?
+                .apply_sync_response_for(&sync_uid, &payload, &body)?;
             Ok(SyncResult {
                 pushed,
                 pulled,
@@ -178,14 +187,23 @@ mod ffi_impl {
             self.lock()?.home_snapshot(today, preview_extra)
         }
 
-        pub fn month_snapshot(
+        /// Spending for `period`, or for the current month when it is not given.
+        pub fn spending_report(
+            &self,
+            period: Option<Period>,
+            today_iso: Option<String>,
+        ) -> Result<SpendingReport, SisaError> {
+            let today = parse_date_or_today(today_iso);
+            self.lock()?.spending_report(period, today)
+        }
+
+        /// Months (YYYY-MM) that have entries, plus the current one, oldest first.
+        pub fn months_with_entries(
             &self,
             today_iso: Option<String>,
-            date_iso: Option<String>,
-        ) -> Result<MonthSnapshot, SisaError> {
+        ) -> Result<Vec<String>, SisaError> {
             let today = parse_date_or_today(today_iso);
-            let date = date_iso.map_or(today, |d| parse_date_or_today(Some(d)));
-            self.lock()?.month_snapshot(today, date)
+            self.lock()?.months_with_entries(today)
         }
 
         pub fn add_entry(
@@ -249,20 +267,11 @@ mod ffi_impl {
 
         pub fn history_filtered(
             &self,
-            query: String,
-            date_from: Option<String>,
-            date_to: Option<String>,
-            category_id: Option<String>,
+            filter: EntryFilter,
             today_iso: Option<String>,
         ) -> Result<HistorySnapshot, SisaError> {
             let today = parse_date_or_today(today_iso);
-            self.lock()?.history_filtered(
-                &query,
-                date_from.as_deref(),
-                date_to.as_deref(),
-                category_id.as_deref(),
-                today,
-            )
+            self.lock()?.history_filtered(&filter, today)
         }
 
         pub fn mark_nothing_spent(&self, days: Vec<String>) -> Result<(), SisaError> {
@@ -336,6 +345,25 @@ mod ffi_impl {
 
         pub fn export_csv(&self) -> Result<String, SisaError> {
             self.lock()?.export_csv()
+        }
+
+        pub fn export_preview(
+            &self,
+            filter: EntryFilter,
+            today_iso: Option<String>,
+        ) -> Result<ExportPreview, SisaError> {
+            let today = parse_date_or_today(today_iso);
+            self.lock()?.export_preview(&filter, today)
+        }
+
+        pub fn export_xlsx(
+            &self,
+            filter: EntryFilter,
+            sheets: ExportSheets,
+            today_iso: Option<String>,
+        ) -> Result<Vec<u8>, SisaError> {
+            let today = parse_date_or_today(today_iso);
+            self.lock()?.export_xlsx(&filter, &sheets, today)
         }
 
         pub fn record_input_event(

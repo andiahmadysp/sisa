@@ -47,17 +47,35 @@ pub async fn create_user(
     username: &str,
     password: &str,
 ) -> Result<(), String> {
+    let clean_id = user_id.trim();
+    let clean_name = username.trim();
+    if clean_id.is_empty() || clean_name.is_empty() {
+        return Err("Username cannot be empty".to_string());
+    }
+    if password.is_empty() {
+        return Err("Password cannot be empty".to_string());
+    }
     let hash = hash_password_async(password.to_string()).await?;
     let now = now_utc_str();
+    let key = clean_name.to_lowercase();
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM users WHERE LOWER(username) = ?1")
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        return Err(format!("Username already exists: {clean_name}"));
+    }
     let seq = next_server_seq(&mut tx).await.map_err(|e| e.to_string())?;
 
     sqlx::query(
         "INSERT INTO users (id, username, password_hash, monthly_budget, period_start_day, buffer_percent, created_at, updated_at, server_seq)
          VALUES (?1, ?2, ?3, NULL, 1, 10, ?4, ?4, ?5)",
     )
-    .bind(user_id)
-    .bind(username.trim())
+    .bind(clean_id)
+    .bind(clean_name)
     .bind(hash)
     .bind(&now)
     .bind(seq)
@@ -71,7 +89,7 @@ pub async fn create_user(
              VALUES (?1, ?2, NULL, ?3, ?4, 0)",
         )
         .bind(cat.id)
-        .bind(user_id)
+        .bind(clean_id)
         .bind(cat.name)
         .bind(cat.sort_order)
         .execute(&mut *tx)
@@ -88,6 +106,12 @@ pub async fn reset_password(
     username: &str,
     new_password: &str,
 ) -> Result<(), String> {
+    if username.trim().is_empty() {
+        return Err("Username cannot be empty".to_string());
+    }
+    if new_password.is_empty() {
+        return Err("Password cannot be empty".to_string());
+    }
     let hash = hash_password_async(new_password.to_string()).await?;
     let now = now_utc_str();
     let key = username.trim().to_lowercase();
@@ -147,60 +171,81 @@ pub async fn import_history_sql(
 
     let seq = next_server_seq(&mut tx).await.map_err(|e| e.to_string())?;
     let now = now_utc_str();
-    // Normalize bare SQLite `YYYY-MM-DD HH:MM:SS` timestamps into canonical `.000Z` UTC RFC 3339 (skip strings already carrying `Z` or `+`).
-    sqlx::query(
-        "UPDATE entries SET server_seq = ?1,
-           created_at = CASE
-             WHEN instr(created_at, 'Z') = 0 AND instr(created_at, '+') = 0 AND instr(created_at, '.') = 0 THEN REPLACE(created_at, ' ', 'T') || '.000Z'
-             WHEN instr(created_at, 'Z') = 0 AND instr(created_at, '+') = 0 THEN REPLACE(created_at, ' ', 'T') || 'Z'
-             ELSE created_at
-           END,
-           updated_at = CASE
-             WHEN instr(updated_at, 'Z') = 0 AND instr(updated_at, '+') = 0 AND instr(updated_at, '.') = 0 THEN REPLACE(updated_at, ' ', 'T') || '.000Z'
-             WHEN instr(updated_at, 'Z') = 0 AND instr(updated_at, '+') = 0 THEN REPLACE(updated_at, ' ', 'T') || 'Z'
-             ELSE updated_at
-           END
-         WHERE server_seq = 0",
+    // Normalize imported timestamps (bare SQLite, whole-second Z, or ±HH:MM offsets) to canonical `.000Z` UTC.
+    let norm = |raw: &str| {
+        sisa_core::budget::normalize_rfc3339_millis(raw).unwrap_or_else(|| {
+            if !raw.contains('Z') && !raw.contains('+') && raw.len() == 19 {
+                format!("{}.000Z", raw.replace(' ', "T"))
+            } else {
+                raw.to_string()
+            }
+        })
+    };
+    let entry_rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, created_at, updated_at FROM entries WHERE server_seq = 0")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    for (id, created_at, updated_at) in entry_rows {
+        sqlx::query(
+            "UPDATE entries SET server_seq = ?1, created_at = ?2, updated_at = ?3 WHERE id = ?4",
+        )
+        .bind(seq)
+        .bind(norm(&created_at))
+        .bind(norm(&updated_at))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let rule_rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT user_id, keyword, updated_at FROM category_rules WHERE server_seq = 0",
     )
-    .bind(seq)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query(
-        "UPDATE category_rules SET server_seq = ?1,
-           updated_at = CASE
-             WHEN instr(updated_at, 'Z') = 0 AND instr(updated_at, '+') = 0 AND instr(updated_at, '.') = 0 THEN REPLACE(updated_at, ' ', 'T') || '.000Z'
-             WHEN instr(updated_at, 'Z') = 0 AND instr(updated_at, '+') = 0 THEN REPLACE(updated_at, ' ', 'T') || 'Z'
-             ELSE updated_at
-           END
-         WHERE server_seq = 0",
-    )
-    .bind(seq)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    for (uid, kw, updated_at) in rule_rows {
+        sqlx::query(
+            "UPDATE category_rules SET server_seq = ?1, updated_at = ?2 WHERE user_id = ?3 AND keyword = ?4",
+        )
+        .bind(seq)
+        .bind(norm(&updated_at))
+        .bind(uid)
+        .bind(kw)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    for tbl in ["period_settings", "recurring_rules", "no_spend_days"] {
+        let q = format!("UPDATE {tbl} SET server_seq = ?1 WHERE server_seq = 0");
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .bind(seq)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     sqlx::query("UPDATE users SET server_seq = ?1, updated_at = ?2 WHERE server_seq = 0")
         .bind(seq)
         .bind(&now)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())?;
 
     let (entries, total_amount, excluded_entries): (i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), COALESCE(SUM(amount), 0), COALESCE(SUM(CASE WHEN excluded_from_stats = 1 THEN 1 ELSE 0 END), 0) FROM entries",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
     let bank_transactions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bank_transactions")
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
     let category_rules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM category_rules")
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
 
     Ok(ImportSummary {
         entries,

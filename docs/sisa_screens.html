@@ -252,7 +252,7 @@ figcaption { margin: 0 4px 8px; font-weight: 700; }
         </div>
         <h2>Sisa</h2>
         <p>See what is left before you spend it.</p>
-        <label>Username<input type="text" value="andi" autocomplete="off"></label>
+        <label>Username<input type="text" value="" autocomplete="off"></label>
         <label>Password<input type="password" autocomplete="off"></label>
         <button type="button" class="primary" data-go="home">Sign in</button>
       </div>
@@ -287,7 +287,6 @@ figcaption { margin: 0 4px 8px; font-weight: 700; }
             <span data-icon="Chevron"></span>
           </button>
           <div class="progress"><i data-bind="used"></i></div>
-          <div class="month-spent" data-bind="monthSpent"></div>
           <div class="chart">
             <div class="limit" data-bind="limit"><span></span><small data-bind="limitText"></small></div>
             <div class="bars" data-bind="bars"></div>
@@ -313,18 +312,17 @@ figcaption { margin: 0 4px 8px; font-weight: 700; }
       <header class="topbar">
         <button type="button" class="icon-button" data-go="home" aria-label="Back" data-icon="Back"></button>
         <h2>December</h2>
-        <button type="button" class="icon-button" aria-label="Previous month" data-icon="Left"></button>
-        <button type="button" class="icon-button" aria-label="Next month" data-icon="Chevron" disabled></button>
       </header>
       <div class="content scroll">
-        <div class="card">
-          <div class="month-spent" style="margin:0">Spent this month</div>
-          <div class="total" data-bind="monthValue"></div>
-          <div data-bind="monthSub"></div>
-          <div class="month-spent" style="margin:4px 0 0">Rp120,000 less than at this point in November</div>
+        <div class="card" style="padding:12px 20px 24px">
+          <button type="button" style="min-height:48px;font-size:16px;font-weight:700" aria-label="Spent this month, pick months or dates">Spent this month ⌄</button>
+          <div class="total" style="font-size:44px;line-height:48px" data-bind="monthValue"></div>
+          <div style="margin-top:8px;font-size:15px;line-height:22px;color:var(--muted)" data-bind="monthSub"></div>
         </div>
-        <div class="card"><h3>Where it went</h3><div data-bind="categoryRows"></div></div>
-        <button type="button" class="link" data-go="history">All history</button>
+        <div class="card" style="padding-top:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">Where it went</h3><button type="button" style="min-height:48px;font-size:14px;font-weight:600;color:var(--muted)" data-go="history">All history</button></div>
+          <div data-bind="categoryRows"></div>
+        </div>
       </div>
     </section>
 
@@ -334,7 +332,7 @@ figcaption { margin: 0 4px 8px; font-weight: 700; }
         <h2>History</h2>
       </header>
       <div class="content scroll">
-        <input type="search" class="search" placeholder="Search a name" aria-label="Search a name">
+        <div style="display:flex;gap:8px"><input type="search" class="search" style="flex:1;min-width:0" placeholder="Search a name" aria-label="Search a name"><button type="button" class="icon-button" aria-label="Export to Excel" data-icon="Export"></button></div>
         <div class="segmented">
           <button type="button" data-action="group" data-value="day">By day</button>
           <button type="button" data-action="group" data-value="category">By name</button>
@@ -422,7 +420,7 @@ const glyphs = {
   Chevron: "m9 6 6 6-6 6",
   Back: "M20 12H5M11 6l-6 6 6 6",
   Down: "m6 9 6 6 6-6",
-  Left: "m15 6-6 6 6 6",
+  Export: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14",
   Drop: "M12 3s6.5 6.8 6.5 11.2a6.5 6.5 0 0 1-13 0C5.5 9.8 12 3 12 3Z",
   Warning: "M12 4 2.8 19.5h18.4ZM12 10v4.5M12 17.2v.1",
   Mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3ZM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3",
@@ -536,7 +534,6 @@ function createPhone(setup) {
 
     bind("monthCard").hidden = state.typing;
     bind("monthLeft").textContent = money(now.month);
-    bind("monthSpent").textContent = `${money(state.cap - now.month)} spent`;
     bind("used").style.width = Math.min(100, Math.round((state.cap - now.month) / state.cap * 100)) + "%";
 
     const week = [11, 12, 13, 14, 15, 16, 17];
@@ -603,11 +600,13 @@ function createPhone(setup) {
   function renderMonth() {
     const now = budget();
     bind("monthValue").textContent = money(state.cap - now.month);
-    bind("monthSub").textContent = now.month < 0 ? `Over your monthly cap by ${money(-now.month)}` : `${money(now.month)} left`;
     const totals = Object.assign({ Bills: fixedBills }, earlierByCategory);
     state.entries.filter(entry => entry.category !== "Transfer").forEach(entry => totals[entry.category || "No category"] = (totals[entry.category || "No category"] || 0) + entry.amount);
     const shown = Object.entries(totals).sort((first, second) => second[1] - first[1]);
     const largest = Math.max(...shown.map(item => item[1]));
+    const sum = shown.reduce((total, item) => total + item[1], 0);
+    const [first, second] = shown.filter(item => item[0] !== "No category").map(item => `<b style="color:var(--ink)">${item[0].toLowerCase()}</b>`);
+    bind("monthSub").innerHTML = largest * 2 > sum ? `More than half was ${first}` : `Mostly ${first} and ${second}`;
     bind("categoryRows").innerHTML = shown.map(([name, total]) => `<button type="button" class="row" data-go="history">${tile(name)}<div class="grow"><div class="share"><span>${name}</span><b>Rp${short(total)}</b></div><div class="meter"><i style="width:${Math.round(total / largest * 100)}%"></i></div></div></button>`).join("");
   }
 

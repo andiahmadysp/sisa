@@ -71,6 +71,52 @@ async fn auth_lockout_expired_token_and_sliding_expiry() {
     // Case-insensitive username lookup must work consistently with login_attempts.
     let _upper = login_token(&app, "Alice", "new-strong-password").await;
 
+    // Case-insensitive duplicate usernames are rejected on create_user.
+    assert!(
+        create_user(&pool, "u1-dup", "Alice", "another-pass-123")
+            .await
+            .is_err()
+    );
+
+    // Security headers are present and auth responses disable caching.
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "username": "alice", "password": "new-strong-password" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    assert_eq!(
+        login_resp
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        login_resp
+            .headers()
+            .get(header::X_FRAME_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        login_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
     // Health check works.
     let health = app
         .clone()

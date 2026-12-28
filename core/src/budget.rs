@@ -42,7 +42,8 @@ pub fn normalize_rfc3339_millis(ts: &str) -> Option<String> {
 pub fn is_newer_ts(candidate: &str, existing: &str) -> bool {
     match (parse_rfc3339_utc(candidate), parse_rfc3339_utc(existing)) {
         (Some(c), Some(e)) => c > e,
-        _ => candidate > existing,
+        (Some(_), None) => true,
+        _ => false,
     }
 }
 
@@ -114,7 +115,11 @@ pub fn recurring_charge_date(
     if cand2 >= period_start && cand2 <= period_end {
         return cand2;
     }
-    period_start
+    if cand2 > period_end {
+        period_end
+    } else {
+        period_start
+    }
 }
 
 /// True if an entry is money spent, for monthly totals and History (PRD Section 8.3).
@@ -129,16 +134,32 @@ pub fn counts_in_report(entry: &Entry) -> bool {
 /// True if an entry counts toward daily limits (PRD Section 8.1). Fixed bills are already taken off the cap.
 /// Estimate placeholders are excluded so unlogged days stay honest (Rp0) unless replaced with a real expense.
 pub fn counts_as_spending(entry: &Entry) -> bool {
-    counts_in_report(entry) && entry.recurring_id.is_none() && entry.source != "recurring"
+    counts_in_report(entry) && !is_fixed_bill(entry)
 }
 
-/// Total spent between two inclusive ISO dates.
-pub fn report_total(entries: &[Entry], from: &str, to: &str) -> i64 {
+pub fn is_fixed_bill(entry: &Entry) -> bool {
+    entry.recurring_id.is_some() || entry.source == "recurring"
+}
+
+/// Category an entry is reported under; missing or unknown codes become `UNCATEGORIZED`.
+pub fn report_category(entry: &Entry) -> &str {
+    entry
+        .category_id
+        .as_deref()
+        .filter(|c| is_valid_category(c))
+        .unwrap_or(UNCATEGORIZED)
+}
+
+pub fn report_category_label(code: &str) -> &'static str {
+    category_label(code).unwrap_or("No category")
+}
+
+/// Total of the entries that count as spending.
+pub fn counted_total(entries: &[Entry]) -> i64 {
     entries
         .iter()
-        .filter(|e| counts_in_report(e) && e.spent_on.as_str() >= from && e.spent_on.as_str() <= to)
-        .map(|e| e.amount)
-        .sum()
+        .filter(|e| counts_in_report(e))
+        .fold(0i64, |acc, e| acc.saturating_add(e.amount))
 }
 
 /// Compute active fixed bills sum for a period (respects `is_active`, `deleted_at`, `effective_from`, `effective_until`).
@@ -189,9 +210,9 @@ pub fn compute_budget(
         if e.spent_on >= ps_str && e.spent_on <= pe_str {
             has_period_entries = true;
             if e.spent_on < today_str {
-                spent_before_today += e.amount;
+                spent_before_today = spent_before_today.saturating_add(e.amount);
             } else if e.spent_on == today_str {
-                spent_today += e.amount;
+                spent_today = spent_today.saturating_add(e.amount);
             }
         }
     }
@@ -227,27 +248,28 @@ pub fn compute_budget(
     };
 
     let fixed_bills_exceed_cap = fixed_bills > cap;
-    let free = cap - fixed_bills;
+    let free = cap.saturating_sub(fixed_bills);
     let buffer_percent = setting.buffer_percent.clamp(0, 20);
     let buffer_amount = if free > 0 {
-        free * i64::from(buffer_percent) / 100
+        ((free as i128 * i128::from(buffer_percent)) / 100) as i64
     } else {
         0
     };
-    let spendable = free - buffer_amount;
+    let spendable = free.saturating_sub(buffer_amount);
 
-    let daily_limit = floor500((spendable - spent_before_today).max(0) / days_left);
-    let left_today = daily_limit - spent_today;
-    let left_month = free - spent_before_today - spent_today;
+    let daily_limit = floor500(spendable.saturating_sub(spent_before_today).max(0) / days_left);
+    let left_today = daily_limit.saturating_sub(spent_today);
+    let spent_total = spent_before_today.saturating_add(spent_today);
+    let left_month = free.saturating_sub(spent_total);
     let tomorrow_limit = if days_left > 1 {
         Some(floor500(
-            (spendable - spent_before_today - spent_today).max(0) / (days_left - 1),
+            spendable.saturating_sub(spent_total).max(0) / (days_left - 1),
         ))
     } else {
         None
     };
 
-    let eats_into_buffer = left_month >= 0 && (spendable - spent_before_today - spent_today) < 0;
+    let eats_into_buffer = left_month >= 0 && spendable.saturating_sub(spent_total) < 0;
 
     let ratio = if daily_limit > 0 {
         (left_today as f64 / daily_limit as f64).clamp(0.0, 1.0)
@@ -271,7 +293,7 @@ pub fn compute_budget(
         0.0
     };
     let month_used_percent = if cap > 0 {
-        (((cap - left_month) as f64 / cap as f64) * 100.0)
+        (((cap as i128 - left_month as i128) as f64 / cap as f64) * 100.0)
             .round()
             .clamp(0.0, 100.0) as i32
     } else {
@@ -495,18 +517,13 @@ pub fn build_week_bars(
 pub fn build_category_breakdown(entries: &[Entry]) -> Vec<CategoryTotal> {
     let mut totals: HashMap<&str, i64> = HashMap::new();
     for e in entries.iter().filter(|e| counts_in_report(e)) {
-        let code = e
-            .category_id
-            .as_deref()
-            .filter(|c| is_valid_category(c))
-            .unwrap_or(UNCATEGORIZED);
-        *totals.entry(code).or_insert(0) += e.amount;
+        *totals.entry(report_category(e)).or_insert(0) += e.amount;
     }
     let mut out: Vec<CategoryTotal> = totals
         .into_iter()
         .map(|(code, amount)| CategoryTotal {
             category_id: code.to_string(),
-            label: category_label(code).unwrap_or("No category").to_string(),
+            label: report_category_label(code).to_string(),
             amount,
             amount_short: format_short_rp(amount),
         })
@@ -722,5 +739,13 @@ mod tests {
         assert!(is_valid_iso_date("2026-12-27"));
         assert!(!is_valid_iso_date("2026-13-01"));
         assert!(!is_valid_iso_date("not-a-date"));
+        // Malformed candidate must never beat a valid RFC 3339 timestamp.
+        assert!(!is_newer_ts("Z", "2026-12-27T12:00:00.000Z"));
+        // End-of-month gap charges at period_end, not nearly a month early at period_start.
+        let (ps, pe) = period_bounds(NaiveDate::from_ymd_opt(2026, 2, 10).unwrap(), 31);
+        assert_eq!(
+            recurring_charge_date(ps, pe, 28),
+            NaiveDate::from_ymd_opt(2026, 2, 27).unwrap()
+        );
     }
 }

@@ -2,12 +2,12 @@
 FROM rust:1.95-bookworm AS builder
 WORKDIR /app
 
-COPY Cargo.toml Cargo.lock* ./
+COPY Cargo.toml Cargo.lock ./
 COPY core ./core
 COPY server ./server
 COPY docs/category_seed.csv ./docs/category_seed.csv
 
-RUN cargo build --release -p sisa_server
+RUN cargo build --release --locked -p sisa_server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \

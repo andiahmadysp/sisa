@@ -185,11 +185,13 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
             )
         }
         SisaDestination.MONTH -> {
-            val month = state.month ?: return
+            val report = state.report ?: return
             MonthScreen(
-                month = month,
+                report = report,
+                entryMonths = state.entryMonths,
+                todayIso = state.todayIso,
                 onBack = { viewModel.navigate(SisaDestination.HOME) },
-                onShowMonth = viewModel::showMonth,
+                onShowPeriod = viewModel::showPeriod,
                 onOpenCategory = viewModel::openMonthCategory,
                 onOpenHistory = viewModel::openAllHistory,
             )
@@ -199,6 +201,7 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
             periodFilter = state.historyPeriod,
             customFrom = state.historyCustomFrom,
             customTo = state.historyCustomTo,
+            reportTitle = state.historyReport?.title,
             selectedCategoryId = state.historyCategoryId,
             periodStartDay = state.settings?.periodStartDay ?: 1,
             todayIso = state.todayIso,
@@ -208,6 +211,14 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
             totalSpent = state.historyTotalSpent,
             entryCount = state.historyEntryCount,
             toast = state.toast,
+            entryMonths = state.entryMonths,
+            exportFilter = viewModel::historyFilter,
+            onOpenExport = viewModel::loadEntryMonths,
+            exportPreview = viewModel::exportPreview,
+            exportExcel = { filter, sheets, title ->
+                viewModel.exportExcel(filter, sheets, title)
+                    ?.let { context.startActivity(Intent.createChooser(it, "Export to Excel")) } != null
+            },
             onBack = { viewModel.navigate(SisaDestination.MONTH) },
             onQueryChange = viewModel::onHistoryQueryChange,
             onApplyFilters = viewModel::applyHistoryFilters,

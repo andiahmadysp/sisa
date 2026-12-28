@@ -14,6 +14,8 @@ pub fn parse_input(input: &str, today: NaiveDate, user_rules: &[CategoryRule]) -
     parse_input_with_matcher(input, today, &matcher)
 }
 
+const MAX_INPUT_CHARS: usize = 512;
+
 /// Parse using a precomputed `UserRuleMatcher` (avoids rebuilding rule map on every keystroke).
 pub fn parse_input_with_matcher(
     input: &str,
@@ -21,7 +23,7 @@ pub fn parse_input_with_matcher(
     matcher: &UserRuleMatcher,
 ) -> ParseResult {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_INPUT_CHARS {
         return ParseResult {
             items: Vec::new(),
             has_any_amount: false,
@@ -242,14 +244,28 @@ fn has_amount_tokens(tokens: &[&str]) -> bool {
         {
             return true;
         }
-        let clean = strip_edge_punct(tokens[i]).to_lowercase();
+        let clean = strip_edge_punct(tokens[i])
+            .trim_end_matches(['.', ','])
+            .to_lowercase();
         if slang_amount(&clean).is_some() {
             return true;
         }
-        if let Some((amount, _, _)) = parse_spoken_span(tokens, i)
-            && amount > 0
-        {
-            return true;
+        if is_spoken_number_token(&clean) {
+            if let Some((amount, _, _)) = parse_spoken_span(tokens, i)
+                && amount > 0
+            {
+                return true;
+            }
+            while i < tokens.len()
+                && is_spoken_number_token(
+                    &strip_edge_punct(tokens[i])
+                        .trim_end_matches(['.', ','])
+                        .to_lowercase(),
+                )
+            {
+                i += 1;
+            }
+            continue;
         }
         i += 1;
     }
@@ -426,7 +442,9 @@ fn find_amount_candidates_tokens(tokens: &[&str]) -> Vec<AmountCandidate> {
         }
 
         // 2. Indonesian slang words (goceng, ceban, gocap, ...).
-        let clean = strip_edge_punct(tokens[i]).to_lowercase();
+        let clean = strip_edge_punct(tokens[i])
+            .trim_end_matches(['.', ','])
+            .to_lowercase();
         if let Some(slang_val) = slang_amount(&clean) {
             out.push(AmountCandidate {
                 token_start: i,
@@ -439,16 +457,30 @@ fn find_amount_candidates_tokens(tokens: &[&str]) -> Vec<AmountCandidate> {
         }
 
         // 3. Spoken Indonesian numbers (e.g. "satu juta lima ratus ribu", "sepuluh ribu", "dua lima").
-        if let Some((amount, consumed, ambiguous)) = parse_spoken_span(tokens, i)
-            && amount > 0
-        {
-            out.push(AmountCandidate {
-                token_start: i,
-                token_end: i + consumed,
-                amount,
-                ambiguous,
-            });
-            i += consumed;
+        if is_spoken_number_token(&clean) {
+            if let Some((amount, consumed, ambiguous)) = parse_spoken_span(tokens, i)
+                && amount > 0
+            {
+                out.push(AmountCandidate {
+                    token_start: i,
+                    token_end: i + consumed,
+                    amount,
+                    ambiguous,
+                });
+                i += consumed;
+                continue;
+            }
+            // Skip the entire contiguous spoken-number run on rejection so we never misparse its tail
+            // (and prevent O(N^2) rescanning on long malformed runs).
+            while i < tokens.len()
+                && is_spoken_number_token(
+                    &strip_edge_punct(tokens[i])
+                        .trim_end_matches(['.', ','])
+                        .to_lowercase(),
+                )
+            {
+                i += 1;
+            }
             continue;
         }
 
@@ -476,11 +508,18 @@ fn strip_rp_prefix(tok: &str) -> &str {
 const MAX_PARSED_AMOUNT: i64 = 1_000_000_000_000;
 
 fn parse_numeric_span(tokens: &[&str], start: usize) -> Option<(i64, usize)> {
-    let trimmed_edge = tokens[start]
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ',' && c != '-');
-    if trimmed_edge.starts_with('-') {
+    let trimmed_edge = tokens[start].trim_matches(|c: char| {
+        !c.is_alphanumeric() && c != '.' && c != ',' && c != '-' && c != '\u{2212}'
+    });
+    if trimmed_edge.starts_with('-') || trimmed_edge.starts_with('\u{2212}') {
         // Negative numbers are rejected so refunds/offsets never silently become positive expenses.
         return None;
+    }
+    if start > 0 {
+        let prev = tokens[start - 1].trim();
+        if prev == "-" || prev == "\u{2212}" {
+            return None;
+        }
     }
     let raw = strip_rp_prefix(strip_edge_punct(tokens[start]));
     let raw = raw.trim_end_matches(['.', ',']);
@@ -504,7 +543,9 @@ fn parse_numeric_span(tokens: &[&str], start: usize) -> Option<(i64, usize)> {
     let (unit, consumed) = if !attached_unit.is_empty() {
         (Some(normalize_unit(&attached_unit)?), 1) // e.g. returns None for "24jam" or "v60"
     } else if start + 1 < tokens.len() {
-        let next = strip_edge_punct(tokens[start + 1]).to_lowercase();
+        let next = strip_edge_punct(tokens[start + 1])
+            .trim_end_matches(['.', ','])
+            .to_lowercase();
         if let Some(u) = normalize_unit(&next) {
             (Some(u), 2)
         } else {
@@ -635,7 +676,9 @@ fn is_spoken_number_token(word: &str) -> bool {
 }
 
 fn parse_spoken_span(tokens: &[&str], start: usize) -> Option<(i64, usize, bool)> {
-    let first = strip_edge_punct(tokens[start]).to_lowercase();
+    let first = strip_edge_punct(tokens[start])
+        .trim_end_matches(['.', ','])
+        .to_lowercase();
     if !is_spoken_number_token(&first) {
         return None;
     }
@@ -643,7 +686,9 @@ fn parse_spoken_span(tokens: &[&str], start: usize) -> Option<(i64, usize, bool)
     let mut end = start;
     let mut words: Vec<String> = Vec::new();
     while end < tokens.len() {
-        let w = strip_edge_punct(tokens[end]).to_lowercase();
+        let w = strip_edge_punct(tokens[end])
+            .trim_end_matches(['.', ','])
+            .to_lowercase();
         if is_spoken_number_token(&w) {
             words.push(w);
             end += 1;
@@ -656,15 +701,20 @@ fn parse_spoken_span(tokens: &[&str], start: usize) -> Option<(i64, usize, bool)
         return None;
     }
 
-    // Ambiguous pattern: two consecutive bare digits before optional "ribu", e.g. "dua lima" or "dua lima ribu".
+    // Ambiguous pattern: two consecutive bare digits before optional "ribu"/"juta", e.g. "dua lima" or "dua lima juta".
     if words.len() >= 2
         && spoken_unit_digit(&words[0]).is_some()
         && spoken_unit_digit(&words[1]).is_some()
-        && (words.len() == 2 || (words.len() == 3 && words[2] == "ribu"))
+        && (words.len() == 2 || (words.len() == 3 && (words[2] == "ribu" || words[2] == "juta")))
     {
         let d1 = spoken_unit_digit(&words[0])?;
         let d2 = spoken_unit_digit(&words[1])?;
-        let val = (d1 * 10 + d2) * 1_000;
+        let scale = if words.get(2).map(String::as_str) == Some("juta") {
+            1_000_000
+        } else {
+            1_000
+        };
+        let val = (d1 * 10 + d2) * scale;
         return Some((val, words.len(), true));
     }
 
@@ -715,16 +765,18 @@ fn evaluate_indonesian_words(words: &[String]) -> Option<(i64, bool)> {
     while i < words.len() {
         let w = words[i].as_str();
         match w {
-            "sepuluh" => current += 10,
-            "sebelas" => current += 11,
-            "seratus" => current += 100,
+            "sepuluh" => current = current.checked_add(10)?,
+            "sebelas" => current = current.checked_add(11)?,
+            "seratus" => current = current.checked_add(100)?,
             "seribu" => {
-                total += (if current == 0 { 1 } else { current }) * 1_000;
+                let term = (if current == 0 { 1i64 } else { current }).checked_mul(1_000)?;
+                total = total.checked_add(term)?;
                 current = 0;
                 explicit_scale = true;
             }
             "sejuta" => {
-                total += (if current == 0 { 1 } else { current }) * 1_000_000;
+                let term = (if current == 0 { 1i64 } else { current }).checked_mul(1_000_000)?;
+                total = total.checked_add(term)?;
                 current = 0;
                 explicit_scale = true;
             }
@@ -732,54 +784,56 @@ fn evaluate_indonesian_words(words: &[String]) -> Option<(i64, bool)> {
                 if current == 0 {
                     return None;
                 }
-                current += 10;
+                current = current.checked_add(10)?;
             }
             "puluh" => {
-                if current == 0 {
-                    current = 10;
+                current = if current == 0 {
+                    10
                 } else {
-                    current *= 10;
-                }
+                    current.checked_mul(10)?
+                };
             }
             "ratus" => {
-                if current == 0 {
-                    current = 100;
+                current = if current == 0 {
+                    100
                 } else {
-                    current *= 100;
-                }
+                    current.checked_mul(100)?
+                };
             }
             "ribu" => {
-                let factor = if current == 0 { 1 } else { current };
-                total += factor * 1_000;
+                let factor = if current == 0 { 1i64 } else { current };
+                total = total.checked_add(factor.checked_mul(1_000)?)?;
                 current = 0;
                 explicit_scale = true;
             }
             "juta" => {
-                let factor = if current == 0 { 1 } else { current };
-                total += factor * 1_000_000;
+                let factor = if current == 0 { 1i64 } else { current };
+                total = total.checked_add(factor.checked_mul(1_000_000)?)?;
                 current = 0;
                 explicit_scale = true;
             }
             "setengah" => {
                 if i + 1 < words.len() && words[i + 1] == "juta" {
                     let base = if current > 0 { current } else { 0 };
-                    total += base * 1_000_000 + 500_000;
+                    let term = base.checked_mul(1_000_000)?.checked_add(500_000)?;
+                    total = total.checked_add(term)?;
                     current = 0;
                     explicit_scale = true;
                     i += 1;
                 } else if i + 1 < words.len() && words[i + 1] == "ribu" {
-                    total += current * 1_000 + 500;
+                    let term = current.checked_mul(1_000)?.checked_add(500)?;
+                    total = total.checked_add(term)?;
                     current = 0;
                     explicit_scale = true;
                     i += 1;
                 } else {
                     // e.g. "satu juta setengah"
                     if total >= 1_000_000 {
-                        total += 500_000;
+                        total = total.checked_add(500_000)?;
                     } else if total >= 1_000 {
-                        total += 500;
+                        total = total.checked_add(500)?;
                     } else {
-                        current += 500;
+                        current = current.checked_add(500)?;
                     }
                 }
             }
@@ -789,12 +843,18 @@ fn evaluate_indonesian_words(words: &[String]) -> Option<(i64, bool)> {
                 {
                     let scale_after = words.get(i + 2).map(String::as_str);
                     if scale_after == Some("juta") {
-                        total += current * 1_000_000 + dec * 100_000;
+                        let term = current
+                            .checked_mul(1_000_000)?
+                            .checked_add(dec.checked_mul(100_000)?)?;
+                        total = total.checked_add(term)?;
                         current = 0;
                         explicit_scale = true;
                         i += 2;
                     } else if scale_after == Some("ribu") {
-                        total += current * 1_000 + dec * 100;
+                        let term = current
+                            .checked_mul(1_000)?
+                            .checked_add(dec.checked_mul(100)?)?;
+                        total = total.checked_add(term)?;
                         current = 0;
                         explicit_scale = true;
                         i += 2;
@@ -808,8 +868,11 @@ fn evaluate_indonesian_words(words: &[String]) -> Option<(i64, bool)> {
             }
             other => {
                 let d = spoken_unit_digit(other)?;
-                current += d;
+                current = current.checked_add(d)?;
             }
+        }
+        if total > MAX_PARSED_AMOUNT || current > MAX_PARSED_AMOUNT {
+            return None;
         }
         i += 1;
     }
@@ -997,5 +1060,30 @@ mod tests {
         let koma_jt = parse_input("kos satu koma lima juta", today(), &[]);
         assert_eq!(koma_jt.items.len(), 1);
         assert_eq!(koma_jt.items[0].amount, 1_500_000);
+
+        // Trailing punctuation, unicode/spaced minus, spoken overflow, and huge input guard.
+        assert_eq!(
+            parse_input("kos 1,5 jt.", today(), &[]).items[0].amount,
+            1_500_000
+        );
+        assert_eq!(
+            parse_input("parkir goceng.", today(), &[]).items[0].amount,
+            5_000
+        );
+        assert_eq!(
+            parse_input("kos dua juta.", today(), &[]).items[0].amount,
+            2_000_000
+        );
+        assert!(!parse_input("refund \u{2212}50000", today(), &[]).has_any_amount);
+        assert!(!parse_input("refund - 50000", today(), &[]).has_any_amount);
+        assert!(
+            !parse_input(
+                "sembilan ratus ratus ratus ratus ratus ratus ratus ratus",
+                today(),
+                &[]
+            )
+            .has_any_amount
+        );
+        assert!(!parse_input(&"dan satu ".repeat(200), today(), &[]).has_any_amount);
     }
 }

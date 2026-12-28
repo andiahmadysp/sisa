@@ -15,6 +15,11 @@ services:
     image: ${SISA_IMAGE:-ghcr.io/andiahmadysp/sisa:staging}
     restart: unless-stopped
     env_file: .env
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
     volumes:
       - sisa-data:/data
     depends_on:

@@ -42,11 +42,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.sisa.tracker.ui.components.SegmentedToggle
 import app.sisa.tracker.ui.components.SisaSwitch
+import app.sisa.tracker.ui.components.ThousandsSeparators
+import app.sisa.tracker.ui.components.amountDigits
 import app.sisa.tracker.ui.theme.BricolageGrotesque
 import app.sisa.tracker.ui.theme.PlusJakartaSans
 import app.sisa.tracker.ui.theme.SisaRadii
@@ -157,9 +160,10 @@ fun SettingsScreen(
                     BasicTextField(
                         value = capText,
                         onValueChange = { raw ->
-                            capText = raw.filter { it.isDigit() }.take(11)
+                            capText = amountDigits(raw)
                         },
                         singleLine = true,
+                        visualTransformation = ThousandsSeparators,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Done,
@@ -747,7 +751,13 @@ private fun RecurringRuleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DialogInput("Name", name, { name = it }, KeyboardType.Text)
-                DialogInput("Amount (Rp)", amountText, { amountText = it.filter { c -> c.isDigit() } }, KeyboardType.Number)
+                DialogInput(
+                    "Amount (Rp)",
+                    amountText,
+                    { amountText = amountDigits(it) },
+                    KeyboardType.Number,
+                    ThousandsSeparators,
+                )
                 DialogInput("Day of month (1-31)", dayText, { dayText = it.filter { c -> c.isDigit() }.take(2) }, KeyboardType.Number)
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -760,13 +770,21 @@ private fun RecurringRuleDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val amt = amountText.toLongOrNull() ?: 0L
-                val dom = (dayText.toIntOrNull() ?: 1).coerceIn(1, 31)
-                if (name.isNotBlank() && amt > 0L) {
+            val amt = amountText.toLongOrNull() ?: 0L
+            val canSave = name.isNotBlank() && amt > 0L
+            TextButton(
+                enabled = canSave,
+                onClick = {
+                    val dom = (dayText.toIntOrNull() ?: 1).coerceIn(1, 31)
                     onSave(name.trim(), amt, dom, active)
-                }
-            }) { Text("Save", color = colors.primary, fontWeight = FontWeight.Bold) }
+                },
+            ) {
+                Text(
+                    "Save",
+                    color = if (canSave) colors.primary else colors.muted,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         },
         dismissButton = {
             Row {
@@ -785,6 +803,7 @@ private fun DialogInput(
     value: String,
     onChange: (String) -> Unit,
     type: KeyboardType,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val colors = SisaThemeTokens.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -794,6 +813,7 @@ private fun DialogInput(
             onValueChange = onChange,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = type),
+            visualTransformation = visualTransformation,
             textStyle = TextStyle(fontFamily = PlusJakartaSans, fontSize = 15.sp, color = colors.ink),
             decorationBox = { inner ->
                 Box(
@@ -817,17 +837,7 @@ private val cycleShortFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern
 private fun formatCyclePreview(startDay: Int, todayIso: String): CyclePreview {
     val today = runCatching { LocalDate.parse(todayIso) }
         .getOrDefault(LocalDate.now(app.sisa.tracker.SisaDateFormats.jakartaZone))
-    val dom = startDay.coerceIn(1, 31)
-    val thisStart = today.withDayOfMonth(dom.coerceAtMost(today.lengthOfMonth()))
-    val start = if (!today.isBefore(thisStart)) {
-        thisStart
-    } else {
-        val prev = today.minusMonths(1)
-        prev.withDayOfMonth(dom.coerceAtMost(prev.lengthOfMonth()))
-    }
-    val nextMonth = start.plusMonths(1)
-    val nextStart = nextMonth.withDayOfMonth(dom.coerceAtMost(nextMonth.lengthOfMonth()))
-    val end = nextStart.minusDays(1)
+    val (start, end) = app.sisa.tracker.sisaCycleBounds(today, startDay)
     return CyclePreview(
         range = "${start.format(cycleShortFormatter)} – ${end.format(cycleShortFormatter)}",
         endDay = end.dayOfMonth,

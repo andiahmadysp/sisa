@@ -29,14 +29,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.sisa_core.BudgetSnapshot
 import uniffi.sisa_core.Entry
+import uniffi.sisa_core.EntryFilter
+import uniffi.sisa_core.ExportPreview
+import uniffi.sisa_core.ExportSheets
 import uniffi.sisa_core.HistoryDayGroup
 import uniffi.sisa_core.HistoryNameGroup
 import uniffi.sisa_core.HomeSnapshot
-import uniffi.sisa_core.MonthSnapshot
 import uniffi.sisa_core.ParseResult
+import uniffi.sisa_core.Period
 import uniffi.sisa_core.RecurringRule
 import uniffi.sisa_core.RepeatChip
 import uniffi.sisa_core.SisaCore
+import uniffi.sisa_core.SpendingReport
 import uniffi.sisa_core.UserSettings
 import uniffi.sisa_core.currentJakartaDate
 
@@ -53,6 +57,7 @@ enum class HistoryPeriodFilter {
     THIS_CYCLE,
     LAST_CYCLE,
     CUSTOM,
+    REPORT, // the period picked in the Month report
 }
 
 data class ToastState(
@@ -76,14 +81,16 @@ data class SisaUiState(
     val dateTitle: String = "",
     val home: HomeSnapshot? = null,
     val previewBudget: BudgetSnapshot? = null,
-    val month: MonthSnapshot? = null,
-    val monthDate: String? = null, // any day in the month being viewed; null follows today
+    val report: SpendingReport? = null,
+    val reportPeriod: Period? = null, // null follows the current month
+    val entryMonths: List<String> = emptyList(), // YYYY-MM, oldest first
     val settings: UserSettings? = null,
     val recurringRules: List<RecurringRule> = emptyList(),
     val historyQuery: String = "",
     val historyPeriod: HistoryPeriodFilter = HistoryPeriodFilter.ALL_TIME,
     val historyCustomFrom: String? = null,
     val historyCustomTo: String? = null,
+    val historyReport: SpendingReport? = null, // set while historyPeriod is REPORT
     val historyCategoryId: String? = null,
     val historyGroupByDay: Boolean = true,
     val historyDayGroups: List<HistoryDayGroup> = emptyList(),
@@ -197,6 +204,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(authError = "Tap 'Set server URL' first, or use offline mode") }
             return
         }
+        val schemeOk = if (BuildConfig.DEBUG) {
+            cleanUrl.startsWith("https://", ignoreCase = true) ||
+                cleanUrl.startsWith("http://", ignoreCase = true)
+        } else {
+            cleanUrl.startsWith("https://", ignoreCase = true)
+        }
+        if (!schemeOk) {
+            _state.update {
+                it.copy(
+                    authError = if (BuildConfig.DEBUG) {
+                        "Server URL must start with http:// or https://"
+                    } else {
+                        "Server URL must start with https://"
+                    },
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(authLoading = true, authError = null) }
             val result = withContext(Dispatchers.IO) {
@@ -206,7 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sessionStore.saveSession(auth.userId, auth.username, auth.token, cleanUrl)
                 val updated = sessionStore.current()
                 // Run initial sync before deciding whether this is a first-run user (fixes finding #10).
-                withContext(Dispatchers.IO) {
+                val initialSync = withContext(Dispatchers.IO) {
                     runCatching { core.syncWithServer(cleanUrl, auth.token) }
                 }
                 val needsSetup = refreshAll(_state.value.todayIso, false, auth.token)
@@ -214,7 +239,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         authLoading = false,
                         session = updated,
-                        destination = if (needsSetup) SisaDestination.SETTINGS else SisaDestination.HOME,
+                        syncStatusMessage = if (initialSync.isSuccess) "Up to date" else "Not synced yet",
+                        destination = if (needsSetup && initialSync.isSuccess) {
+                            SisaDestination.SETTINGS
+                        } else {
+                            SisaDestination.HOME
+                        },
                     )
                 }
                 checkVoiceModel()
@@ -247,9 +277,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        syncDelayJob?.cancel()
+        syncJob?.cancel()
+        syncAgainPending = false
+        parseJob?.cancel()
+        historyJob?.cancel()
+        monthJob?.cancel()
+        toastTimerJob?.cancel()
+        cancelListening()
         viewModelScope.launch {
             val s = _state.value.session
             withContext(Dispatchers.IO) {
+                // Remove cached exported CSV/XLSX files belonging to the signed-out user.
+                File(app.cacheDir, "exports").deleteRecursively()
                 runCatching {
                     // Always clear local data on sign-out, including offline mode (fixes finding #9).
                     core.signOut(s.serverUrl, s.token.orEmpty())
@@ -308,22 +348,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showMonth(dateIso: String) {
+    fun showPeriod(period: Period) {
         monthJob?.cancel()
-        monthJob = viewModelScope.launch { loadMonth(dateIso) }
+        monthJob = viewModelScope.launch { loadMonth(period) }
     }
 
-    private suspend fun loadMonth(dateIso: String?) {
+    private suspend fun loadMonth(period: Period?) {
         val todayIso = _state.value.todayIso
-        val month = withContext(Dispatchers.IO) { core.monthSnapshot(todayIso, dateIso) }
-        _state.update { it.copy(month = month, monthDate = dateIso) }
+        val (report, months) = withContext(Dispatchers.IO) {
+            core.spendingReport(period, todayIso) to core.monthsWithEntries(todayIso)
+        }
+        _state.update { it.copy(report = report, reportPeriod = period, entryMonths = months) }
     }
 
     /** Opens History on exactly the days and category behind one row of the Month report. */
     fun openMonthCategory(categoryId: String) {
-        val month = _state.value.month ?: return
-        _state.update { it.copy(historyQuery = "", historyGroupByDay = true) }
-        applyHistoryFilters(HistoryPeriodFilter.CUSTOM, month.dateFrom, month.dateTo, categoryId)
+        val report = _state.value.report ?: return
+        _state.update { it.copy(historyQuery = "", historyGroupByDay = true, historyReport = report) }
+        applyHistoryFilters(HistoryPeriodFilter.REPORT, null, null, categoryId)
         navigate(SisaDestination.HISTORY)
     }
 
@@ -753,7 +795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         historyJob?.cancel()
         historyJob = viewModelScope.launch {
             delay(120L)
-            refreshHistory(query = q)
+            refreshHistory()
         }
     }
 
@@ -770,17 +812,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 historyPeriod = period,
                 historyCustomFrom = normFrom,
                 historyCustomTo = normTo,
+                historyReport = if (period == HistoryPeriodFilter.REPORT) it.historyReport else null,
                 historyCategoryId = categoryId,
             )
         }
         historyJob?.cancel()
         historyJob = viewModelScope.launch {
-            refreshHistory(
-                period = period,
-                customFrom = normFrom,
-                customTo = normTo,
-                categoryId = categoryId,
-            )
+            refreshHistory()
         }
     }
 
@@ -792,18 +830,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 historyPeriod = HistoryPeriodFilter.ALL_TIME,
                 historyCustomFrom = null,
                 historyCustomTo = null,
+                historyReport = null,
                 historyCategoryId = null,
             )
         }
         historyJob?.cancel()
         historyJob = viewModelScope.launch {
-            refreshHistory(
-                query = nextQuery,
-                period = HistoryPeriodFilter.ALL_TIME,
-                customFrom = null,
-                customTo = null,
-                categoryId = null,
-            )
+            refreshHistory()
         }
     }
 
@@ -814,7 +847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onHistoryNameClick(name: String) {
         _state.update { it.copy(historyQuery = name, historyGroupByDay = true) }
         historyJob?.cancel()
-        historyJob = viewModelScope.launch { refreshHistory(query = name) }
+        historyJob = viewModelScope.launch { refreshHistory() }
     }
 
     fun openEdit(entry: Entry) {
@@ -947,20 +980,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportCsvAsync(onReady: (Intent) -> Unit) {
         viewModelScope.launch {
             val intent = withContext(Dispatchers.IO) {
-                runCatching {
-                    val csv = core.exportCsv()
-                    val dir = File(app.cacheDir, "exports").apply { mkdirs() }
-                    val file = File(dir, "sisa-export.csv")
-                    file.writeText(csv)
-                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = "text/csv"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                }.getOrNull()
+                runCatching { shareFile("sisa-export.csv", "text/csv", core.exportCsv().toByteArray()) }.getOrNull()
             }
             if (intent != null) onReady(intent)
+        }
+    }
+
+    /** Filter behind what History shows now; the Excel export starts from it. */
+    fun historyFilter(): EntryFilter = historyFilter(_state.value)
+
+    fun loadEntryMonths() {
+        viewModelScope.launch {
+            val months = withContext(Dispatchers.IO) { core.monthsWithEntries(_state.value.todayIso) }
+            _state.update { it.copy(entryMonths = months) }
+        }
+    }
+
+    suspend fun exportPreview(filter: EntryFilter): ExportPreview =
+        withContext(Dispatchers.IO) { core.exportPreview(filter, _state.value.todayIso) }
+
+    /** Share intent for the finished workbook, or null when it could not be created. */
+    suspend fun exportExcel(filter: EntryFilter, sheets: ExportSheets, title: String): Intent? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val slug = title.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').lowercase().ifEmpty { "export" }
+                val name = "sisa-$slug.xlsx"
+                shareFile(
+                    name,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    core.exportXlsx(filter, sheets, _state.value.todayIso),
+                )
+            }.getOrNull()
+        }
+
+    private fun shareFile(name: String, mimeType: String, bytes: ByteArray): Intent {
+        val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        dir.listFiles()?.forEach { old ->
+            if (old.isFile && old.lastModified() < cutoff) old.delete()
+        }
+        val safeName = File(name).name
+        val file = File(dir, safeName)
+        require(file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) { "Invalid export path" }
+        file.writeBytes(bytes)
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
@@ -980,14 +1047,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshForDestination(dest: SisaDestination, todayIso: String) {
-        val query = _state.value.historyQuery
         when (dest) {
             SisaDestination.HOME -> {
                 val home = withContext(Dispatchers.IO) { core.homeSnapshot(todayIso, 0L) }
                 _state.update { it.copy(home = home) }
             }
-            SisaDestination.MONTH -> loadMonth(_state.value.monthDate)
-            SisaDestination.HISTORY -> refreshHistory(query)
+            SisaDestination.MONTH -> loadMonth(_state.value.reportPeriod)
+            SisaDestination.HISTORY -> refreshHistory()
             SisaDestination.SETTINGS -> refreshSettingsAndBudget(todayIso)
             SisaDestination.LOGIN -> Unit
         }
@@ -996,24 +1062,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun refreshAfterMutation(todayIso: String) {
         val st = _state.value
         val dest = st.destination
-        val query = st.historyQuery
-        val period = st.historyPeriod
-        val customFrom = st.historyCustomFrom
-        val customTo = st.historyCustomTo
-        val categoryId = st.historyCategoryId
-        val (dateFrom, dateTo) = historyDateRange(period, customFrom, customTo, todayIso, st.settings?.periodStartDay ?: 1)
         withContext(Dispatchers.IO) {
             val home = core.homeSnapshot(todayIso, 0L)
-            val month = if (dest == SisaDestination.MONTH) core.monthSnapshot(todayIso, st.monthDate) else null
+            val report = if (dest == SisaDestination.MONTH) core.spendingReport(st.reportPeriod, todayIso) else null
             val history = if (dest == SisaDestination.HISTORY) {
-                core.historyFiltered(query, dateFrom, dateTo, categoryId, todayIso)
+                core.historyFiltered(historyFilter(st), todayIso)
             } else {
                 null
             }
             _state.update {
                 it.copy(
                     home = home,
-                    month = month ?: it.month,
+                    report = report ?: it.report,
                     historyDayGroups = history?.dayGroups ?: it.historyDayGroups,
                     historyNameGroups = history?.nameGroups ?: it.historyNameGroups,
                     historyTotalSpent = history?.totalSpent ?: it.historyTotalSpent,
@@ -1032,29 +1092,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshAll(todayIso: String, offline: Boolean, token: String?): Boolean {
         val st = _state.value
-        val query = st.historyQuery
-        val period = st.historyPeriod
-        val customFrom = st.historyCustomFrom
-        val customTo = st.historyCustomTo
-        val categoryId = st.historyCategoryId
         return withContext(Dispatchers.IO) {
             val home = core.homeSnapshot(todayIso, 0L)
-            val month = core.monthSnapshot(todayIso, st.monthDate)
+            val report = core.spendingReport(st.reportPeriod, todayIso)
             val settings = core.getSettings()
             val rules = core.listRecurringRules()
-            val (dateFrom, dateTo) = historyDateRange(period, customFrom, customTo, todayIso, settings.periodStartDay)
-            val history = core.historyFiltered(query, dateFrom, dateTo, categoryId, todayIso)
+            val appliedFilter = historyFilter(st.copy(settings = settings, todayIso = todayIso))
+            val history = core.historyFiltered(appliedFilter, todayIso)
             _state.update {
+                val sameFilter = historyFilter(it.copy(settings = settings, todayIso = todayIso)) == appliedFilter
                 it.copy(
                     home = home,
                     previewBudget = null,
-                    month = month,
+                    report = report,
                     settings = settings,
                     recurringRules = rules,
-                    historyDayGroups = history.dayGroups,
-                    historyNameGroups = history.nameGroups,
-                    historyTotalSpent = history.totalSpent,
-                    historyEntryCount = history.entryCount,
+                    historyDayGroups = if (sameFilter) history.dayGroups else it.historyDayGroups,
+                    historyNameGroups = if (sameFilter) history.nameGroups else it.historyNameGroups,
+                    historyTotalSpent = if (sameFilter) history.totalSpent else it.historyTotalSpent,
+                    historyEntryCount = if (sameFilter) history.entryCount else it.historyEntryCount,
                     syncStatusMessage = if (offline || token.isNullOrBlank()) null else it.syncStatusMessage,
                 )
             }
@@ -1062,26 +1118,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun refreshHistory(
-        query: String = _state.value.historyQuery,
-        period: HistoryPeriodFilter = _state.value.historyPeriod,
-        customFrom: String? = _state.value.historyCustomFrom,
-        customTo: String? = _state.value.historyCustomTo,
-        categoryId: String? = _state.value.historyCategoryId,
-    ) {
+    private suspend fun refreshHistory() {
         val st = _state.value
-        val todayIso = st.todayIso
-        val (dateFrom, dateTo) = historyDateRange(period, customFrom, customTo, todayIso, st.settings?.periodStartDay ?: 1)
-        val snap = withContext(Dispatchers.IO) {
-            core.historyFiltered(query, dateFrom, dateTo, categoryId, todayIso)
-        }
+        val filter = historyFilter(st)
+        val snap = withContext(Dispatchers.IO) { core.historyFiltered(filter, st.todayIso) }
         _state.update {
-            if (it.historyQuery == query &&
-                it.historyPeriod == period &&
-                it.historyCustomFrom == customFrom &&
-                it.historyCustomTo == customTo &&
-                it.historyCategoryId == categoryId
-            ) {
+            if (historyFilter(it) == filter) {
                 it.copy(
                     historyDayGroups = snap.dayGroups,
                     historyNameGroups = snap.nameGroups,
@@ -1094,27 +1136,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun historyDateRange(
-        period: HistoryPeriodFilter,
-        customFrom: String?,
-        customTo: String?,
-        todayIso: String,
-        periodStartDay: Int,
-    ): Pair<String?, String?> {
-        if (period == HistoryPeriodFilter.ALL_TIME) return null to null
-        if (period == HistoryPeriodFilter.CUSTOM) return customFrom to (customTo ?: customFrom)
-        val today = runCatching { LocalDate.parse(todayIso) }
+    private fun historyFilter(st: SisaUiState): EntryFilter {
+        val today = runCatching { LocalDate.parse(st.todayIso) }
             .getOrDefault(LocalDate.now(SisaDateFormats.jakartaZone))
-        val (thisStart, thisEnd) = sisaCycleBounds(today, periodStartDay)
-        return when (period) {
-            HistoryPeriodFilter.ALL_TIME -> null to null
-            HistoryPeriodFilter.THIS_CYCLE -> thisStart.toString() to thisEnd.toString()
+        val startDay = st.settings?.periodStartDay ?: 1
+        val thisCycle = sisaCycleBounds(today, startDay)
+        fun dates(from: String?, to: String?) = Period(months = emptyList(), dateFrom = from, dateTo = to)
+        val period = when (st.historyPeriod) {
+            HistoryPeriodFilter.ALL_TIME -> dates(null, null)
+            HistoryPeriodFilter.THIS_CYCLE -> dates(thisCycle.first.toString(), thisCycle.second.toString())
             HistoryPeriodFilter.LAST_CYCLE -> {
-                val (lastStart, lastEnd) = sisaCycleBounds(thisStart.minusDays(1), periodStartDay)
-                lastStart.toString() to lastEnd.toString()
+                val (from, to) = sisaCycleBounds(thisCycle.first.minusDays(1), startDay)
+                dates(from.toString(), to.toString())
             }
-            HistoryPeriodFilter.CUSTOM -> customFrom to (customTo ?: customFrom)
+            HistoryPeriodFilter.CUSTOM -> dates(st.historyCustomFrom, st.historyCustomTo ?: st.historyCustomFrom)
+            HistoryPeriodFilter.REPORT -> st.historyReport?.period ?: dates(null, null)
         }
+        return EntryFilter(
+            query = st.historyQuery,
+            period = period,
+            categoryIds = listOfNotNull(st.historyCategoryId),
+            minAmount = null,
+            maxAmount = null,
+            skipFixedBills = false,
+            skipUncounted = false,
+        )
     }
 
     private fun showToast(entry: Entry, isDeleted: Boolean) {

@@ -241,8 +241,8 @@ Numbers match `sisa_screens.html`.
 | 8 | Over for today | Empty red tank, tomorrow's new limit |
 | 9 | Voice not understood | "Didn't catch that" in the field |
 | 10 | Empty days | Banner with "Nothing spent" and "Estimate" |
-| 11 | Month | Total spent, what is left, the same days of the month before, every category, arrows to other months |
-| 12 | History | By day or by name, search |
+| 11 | Month | Total spent with one sentence about the biggest categories, every category; the label above the total picks months, a year or dates |
+| 12 | History | By day or by name, search, Excel export, filter |
 | 13 | Edit | Amount, name, category, date, Delete, Save |
 | 14 | Settings | Cap, buffer, start day, fixed bills, voice, double tap, export, sign out |
 
@@ -352,7 +352,7 @@ No legend, no pie, no second axis. Every mark has a screen reader label, and His
 2. Font scale up to 200% without cut text; screens scroll when needed.
 3. State is always written in words and has an icon, never color alone.
 4. Copy is short and neutral. No scolding.
-5. Money reads `Rp29,000`. Chips, chart labels and category totals shorten to `18k`, `Rp900k`, `Rp1.5M`.
+5. Money reads `Rp29,000`. Chips, chart labels and category totals shorten to `18k`, `Rp900k`, `Rp1.5M`. Amount fields show the separators while typing.
 
 ## 8. Money rules
 
@@ -404,18 +404,35 @@ A day with no entry and not marked "Nothing spent" is empty. Because an empty da
 1. "Nothing spent" marks the days as filled.
 2. "Estimate" adds one entry per day, equal to the average of the last 14 filled days, rounded down to Rp500 and marked as an estimate. Single entries of 10% of the cap or more are left out of the average.
 
-### 8.5 Monthly report
+### 8.5 Spending report
 
 ```
-spent         = all counted entries of the month up to today, fixed bills included once charged
-bills_to_come = fixed bills of this month not charged yet
-cap           = spent + bills_to_come + left_month
+spent = all counted entries of the period up to today, fixed bills included once charged
 ```
 
-1. The month in progress is compared with the same number of days of the month before. A closed month is compared with the full month before. With no spending in that earlier month, the comparison is hidden.
-2. A closed month shows no "left" line. Its cap may never have been recorded.
-3. Entries without a category are their own row, "No category".
-4. History totals use the same rule as `spent`, so a category row and the list it opens always agree.
+1. The period is one month, several months, a whole year, or a date range. It opens on the current month.
+2. Months follow the budget start day, and are named after the month they start in. Each month ends the day before the next one starts, so a changed start day never hides a day or counts it twice.
+3. Several months add up only the months picked, not the ones between them.
+4. The sentence under the total names at most two categories. "No category" is a row in the list and never part of the sentence.
+5. History totals use the same rule as `spent`, so a category row and the list it opens always agree.
+
+### 8.6 Excel export
+
+The Export button in History opens a sheet of options that starts from what History shows. Every option shows its value, and the number of entries and total update before the file is made.
+
+| Option | Choices | Start value |
+|---|---|---|
+| Period | Months, whole year, dates, all time | From History |
+| Categories | All, or any mix, "No category" included | From History |
+| Name | Contains a text | From the search field |
+| Amount | From, to, or both | Any |
+| Include | Fixed bills; transfers and estimates | Everything |
+| Extra sheets | By category, by month, by name | By category and by month |
+
+1. The file always has Summary (total, counts and the options used) and Entries (one row per entry).
+2. Dates are real dates and amounts are real numbers, so sorting, filters and formulas work.
+3. Totals leave out transfers, estimates and excluded imports. Those rows stay in Entries with "No" under Counted.
+4. Names are stored as text and can never run as formulas.
 
 ## 9. Categories
 
@@ -618,13 +635,13 @@ Done when the four decisions in 6.2 can be made from the screens.
 - [ ] Tank with level, waves and the states of 6.4
 - [ ] Reduced motion behaviour
 - [ ] 7 day chart and month categories per 7.5
-- [ ] Month report per 8.5
+- [ ] Spending report per 8.5
 
 **F8 Try before you buy**
 - [ ] Preview while typing: tank, preview line, tomorrow's limit
 
 **F9 History, edit, export**
-- [ ] By day and by name, search, edit sheet, delete with Undo, CSV
+- [ ] By day and by name, search, edit sheet, delete with Undo, CSV, Excel export per 8.6
 
 ### Milestone 4: extras
 

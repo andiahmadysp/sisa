@@ -36,12 +36,10 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +67,9 @@ import app.sisa.tracker.ToastState
 import app.sisa.tracker.sisaCycleBounds
 import app.sisa.tracker.ui.components.CategoryPill
 import app.sisa.tracker.ui.components.CategoryTile
+import app.sisa.tracker.ui.components.SisaSheet
+import app.sisa.tracker.ui.components.ThousandsSeparators
+import app.sisa.tracker.ui.components.amountDigits
 import app.sisa.tracker.ui.theme.BricolageGrotesque
 import app.sisa.tracker.ui.theme.PlusJakartaSans
 import app.sisa.tracker.ui.theme.SisaCategories
@@ -83,6 +84,9 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import uniffi.sisa_core.Entry
+import uniffi.sisa_core.EntryFilter
+import uniffi.sisa_core.ExportPreview
+import uniffi.sisa_core.ExportSheets
 import uniffi.sisa_core.HistoryDayGroup
 import uniffi.sisa_core.HistoryNameGroup
 
@@ -93,6 +97,7 @@ fun HistoryScreen(
     periodFilter: HistoryPeriodFilter,
     customFrom: String?,
     customTo: String?,
+    reportTitle: String?,
     selectedCategoryId: String?,
     periodStartDay: Int,
     todayIso: String,
@@ -102,6 +107,11 @@ fun HistoryScreen(
     totalSpent: Long,
     entryCount: Long,
     toast: ToastState?,
+    entryMonths: List<String>,
+    exportFilter: () -> EntryFilter,
+    onOpenExport: () -> Unit,
+    exportPreview: suspend (EntryFilter) -> ExportPreview,
+    exportExcel: suspend (EntryFilter, ExportSheets, String) -> Boolean,
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
     onApplyFilters: (HistoryPeriodFilter, String?, String?, String?) -> Unit,
@@ -113,6 +123,7 @@ fun HistoryScreen(
 ) {
     val colors = SisaThemeTokens.colors
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
 
     val activeFilterCount = (if (periodFilter != HistoryPeriodFilter.ALL_TIME) 1 else 0) +
         (if (selectedCategoryId != null) 1 else 0)
@@ -132,6 +143,7 @@ fun HistoryScreen(
         HistoryPeriodFilter.THIS_CYCLE -> formatShortDateRange(thisCycle.first, thisCycle.second)
         HistoryPeriodFilter.LAST_CYCLE -> formatShortDateRange(lastCycle.first, lastCycle.second)
         HistoryPeriodFilter.CUSTOM -> formatIsoRange(customFrom, customTo)
+        HistoryPeriodFilter.REPORT -> reportTitle
     }
     val totalSpentText = remember(totalSpent) { formatRupiahFast(totalSpent) }
     val dayItems = remember(dayGroups) { buildHistoryDayItems(dayGroups) }
@@ -153,7 +165,7 @@ fun HistoryScreen(
                     .fillMaxWidth()
                     .padding(horizontal = SisaSpacing.ScreenMargin, vertical = 8.dp),
             ) {
-                // Single compact row: [ Search ] [ Filter icon ] [ View toggle icon ]
+                // Single compact row: [ Search ] [ Export icon ] [ Filter icon ] [ View toggle icon ]
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -224,6 +236,26 @@ fun HistoryScreen(
                         },
                         modifier = Modifier.weight(1f),
                     )
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(SisaRadii.IconButton))
+                            .background(colors.card)
+                            .clickable(role = Role.Button) {
+                                onOpenExport()
+                                showExportSheet = true
+                            }
+                            .semantics { contentDescription = "Export to Excel" },
+                    ) {
+                        Icon(
+                            imageVector = strokeVector(SisaGlyphs.Export, 2f),
+                            contentDescription = null,
+                            tint = colors.ink,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
 
                     // Filter icon button with unclipped BadgedBox corner badge (never overlaps funnel icon).
                     Box(modifier = Modifier.size(48.dp)) {
@@ -524,6 +556,7 @@ fun HistoryScreen(
             initialPeriod = periodFilter,
             initialCustomFrom = customFrom,
             initialCustomTo = customTo,
+            reportTitle = reportTitle,
             initialCategoryId = selectedCategoryId,
             thisCycle = thisCycle,
             lastCycle = lastCycle,
@@ -533,6 +566,16 @@ fun HistoryScreen(
                 onApplyFilters(nextPeriod, nextFrom, nextTo, nextCat)
                 showFilterSheet = false
             },
+        )
+    }
+    if (showExportSheet) {
+        ExportSheet(
+            initialFilter = remember { exportFilter() },
+            entryMonths = entryMonths,
+            today = today,
+            preview = exportPreview,
+            export = exportExcel,
+            onDismiss = { showExportSheet = false },
         )
     }
 }
@@ -648,6 +691,7 @@ private fun FilterHistorySheet(
     initialPeriod: HistoryPeriodFilter,
     initialCustomFrom: String?,
     initialCustomTo: String?,
+    reportTitle: String?,
     initialCategoryId: String?,
     thisCycle: Pair<LocalDate, LocalDate>,
     lastCycle: Pair<LocalDate, LocalDate>,
@@ -656,7 +700,6 @@ private fun FilterHistorySheet(
     onApply: (HistoryPeriodFilter, String?, String?, String?) -> Unit,
 ) {
     val colors = SisaThemeTokens.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var draftPeriod by remember { mutableStateOf(initialPeriod) }
     var draftCustomFrom by remember { mutableStateOf(initialCustomFrom) }
@@ -664,24 +707,14 @@ private fun FilterHistorySheet(
     var draftCategoryId by remember { mutableStateOf(initialCategoryId) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
 
-    val customRangeLabel = formatIsoRange(draftCustomFrom, draftCustomTo) ?: "Custom range"
+    val customRangeLabel = if (draftPeriod == HistoryPeriodFilter.REPORT && reportTitle != null) {
+        reportTitle
+    } else {
+        formatIsoRange(draftCustomFrom, draftCustomTo) ?: "Custom range"
+    }
     val hasDraftFilter = draftPeriod != HistoryPeriodFilter.ALL_TIME || draftCategoryId != null
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.card,
-        shape = RoundedCornerShape(topStart = SisaRadii.Sheet, topEnd = SisaRadii.Sheet),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .size(width = 40.dp, height = 5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.line),
-            )
-        },
-    ) {
+    SisaSheet(onDismiss = onDismiss) {
         Column(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier
@@ -745,7 +778,7 @@ private fun FilterHistorySheet(
                     HistoryFilterChip(
                         label = customRangeLabel,
                         leadingIconPath = SisaGlyphs.ViewByDay,
-                        selected = draftPeriod == HistoryPeriodFilter.CUSTOM,
+                        selected = draftPeriod == HistoryPeriodFilter.CUSTOM || draftPeriod == HistoryPeriodFilter.REPORT,
                         onClick = { showDateRangeDialog = true },
                     )
                 }
@@ -753,7 +786,7 @@ private fun FilterHistorySheet(
                     HistoryPeriodFilter.THIS_CYCLE -> formatShortDateRange(thisCycle.first, thisCycle.second)
                     HistoryPeriodFilter.LAST_CYCLE -> formatShortDateRange(lastCycle.first, lastCycle.second)
                     HistoryPeriodFilter.CUSTOM -> formatIsoRange(draftCustomFrom, draftCustomTo)
-                    HistoryPeriodFilter.ALL_TIME -> null
+                    HistoryPeriodFilter.ALL_TIME, HistoryPeriodFilter.REPORT -> null
                 }
                 if (cycleHint != null) {
                     Text(
@@ -862,7 +895,7 @@ private fun FilterHistorySheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SisaDateRangePickerDialog(
+internal fun SisaDateRangePickerDialog(
     initialStartIso: String?,
     initialEndIso: String?,
     today: LocalDate,
@@ -996,7 +1029,7 @@ private fun SisaDateRangePickerDialog(
 }
 
 @Composable
-private fun HistoryFilterChip(
+internal fun HistoryFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1086,7 +1119,6 @@ fun EditEntrySheet(
 ) {
     val colors = SisaThemeTokens.colors
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var amountDigits by remember(entry.id) { mutableStateOf(entry.amount.toString()) }
     var name by remember(entry.id) { mutableStateOf(entry.name) }
@@ -1098,21 +1130,7 @@ fun EditEntrySheet(
         (0..3).map { today.minusDays(it.toLong()) }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.card,
-        shape = RoundedCornerShape(topStart = SisaRadii.Sheet, topEnd = SisaRadii.Sheet),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .size(width = 40.dp, height = 5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.line),
-            )
-        },
-    ) {
+    SisaSheet(onDismiss = onDismiss) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
@@ -1150,9 +1168,10 @@ fun EditEntrySheet(
             BasicTextField(
                 value = amountDigits,
                 onValueChange = { raw ->
-                    amountDigits = raw.filter { it.isDigit() }.take(11)
+                    amountDigits = amountDigits(raw)
                 },
                 singleLine = true,
+                visualTransformation = ThousandsSeparators,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 textStyle = TextStyle(
                     fontFamily = BricolageGrotesque,

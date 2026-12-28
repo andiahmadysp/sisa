@@ -209,7 +209,6 @@ pub struct HomeSnapshot {
     pub budget: BudgetSnapshot,
     pub gap_days: Vec<String>,
     pub gap_estimate: i64,
-    pub month_spent: i64, // everything paid this period so far, fixed bills included
     pub week_bars: Vec<DayBar>,
     pub chart_top: i64,
     pub limit_ratio: f64,
@@ -219,21 +218,52 @@ pub struct HomeSnapshot {
     pub last_synced_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Months win over dates. All empty means all time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct MonthSnapshot {
-    pub budget: BudgetSnapshot,
-    pub title: String, // "December", or "December 2025" outside the current year
-    pub is_current: bool,
-    pub date_from: String, // YYYY-MM-DD, first day counted
-    pub date_to: String,   // YYYY-MM-DD, last day counted: today or the period end
+pub struct Period {
+    pub months: Vec<String>, // YYYY-MM, named after the month the period starts in
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct EntryFilter {
+    pub query: String,
+    pub period: Period,
+    pub category_ids: Vec<String>, // empty = every category
+    pub min_amount: Option<i64>,
+    pub max_amount: Option<i64>,
+    pub skip_fixed_bills: bool,
+    pub skip_uncounted: bool, // transfers, estimated days and imports marked as excluded
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SpendingReport {
+    pub period: Period,
+    pub title: String, // "December", "Oct – Dec", "2026"
+    pub label: String, // "Spent this month"
     pub total_spent: i64,
-    pub bills_to_come: i64,
-    pub previous_label: String,
-    pub previous_total: Option<i64>, // same number of days into the previous period
-    pub older_date: Option<String>,  // any day in the period before, if there is data
-    pub newer_date: Option<String>,  // any day in the period after, up to today
     pub category_breakdown: Vec<CategoryTotal>,
+}
+
+/// Sheets added after Summary and Entries, which every export has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ExportSheets {
+    pub by_category: bool,
+    pub by_month: bool,
+    pub by_name: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ExportPreview {
+    pub title: String,
+    pub entry_count: i64,
+    pub total_spent: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

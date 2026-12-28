@@ -109,7 +109,7 @@ jobs:
           printf '%s\n' "${SSH_KEY//$'\r'/}" > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
 
-          if ! ssh-keyscan -T 10 -H "$SSH_HOST" > "$KNOWN_HOSTS"; then
+          if ! ssh-keyscan -T 10 -H -- "$SSH_HOST" > "$KNOWN_HOSTS"; then
             echo "::error::ssh-keyscan failed for STAGING_HOST on port 22. Check that STAGING_HOST is a bare IP/domain and firewall allows TCP port 22."
             exit 1
           fi
@@ -126,17 +126,32 @@ jobs:
             -o "ConnectTimeout=15"
           )
 
-          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p /opt/sisa/deploy"
-          scp "${SSH_OPTS[@]}" compose.staging.yaml Caddyfile "${SSH_USER}@${SSH_HOST}:/opt/sisa/"
-          scp "${SSH_OPTS[@]}" deploy/backup.sh deploy/restore.sh "${SSH_USER}@${SSH_HOST}:/opt/sisa/deploy/"
+          if [[ ! "$GHCR_USER" =~ ^[A-Za-z0-9-]+$ ]]; then
+            echo "::error::Invalid GHCR_USER format."
+            exit 1
+          fi
+          if [[ ! "$SISA_IMAGE" =~ ^ghcr\.io/[a-z0-9._/-]+:(sha-[0-9a-f]{12}|staging)$ ]]; then
+            echo "::error::Invalid SISA_IMAGE format."
+            exit 1
+          fi
 
-          printf '%s' "$GHCR_TOKEN" | ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
-            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          ssh "${SSH_OPTS[@]}" -- "${SSH_USER}@${SSH_HOST}" "mkdir -p /opt/sisa/deploy"
+          scp "${SSH_OPTS[@]}" -- compose.staging.yaml Caddyfile "${SSH_USER}@${SSH_HOST}:/opt/sisa/"
+          scp "${SSH_OPTS[@]}" -- deploy/backup.sh deploy/restore.sh "${SSH_USER}@${SSH_HOST}:/opt/sisa/deploy/"
 
-          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" bash -s -- "$SISA_IMAGE" <<'REMOTE'
+          REMOTE_SCRIPT=$(mktemp)
+          trap 'rm -f "$KEY_FILE" "$KNOWN_HOSTS" "$REMOTE_SCRIPT"' EXIT
+          cat > "$REMOTE_SCRIPT" <<REMOTE
+          #!/usr/bin/env bash
           set -euo pipefail
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          export SISA_IMAGE="$1"
+          umask 077
+          GHCR_USER='${GHCR_USER}'
+          export SISA_IMAGE='${SISA_IMAGE}'
+          DOCKER_CONFIG="\$(mktemp -d)"
+          export DOCKER_CONFIG
+          SCRIPT_SELF="\$0"
+          trap 'rm -rf "\$DOCKER_CONFIG" "\$SCRIPT_SELF"' EXIT
+          docker login ghcr.io -u "\$GHCR_USER" --password-stdin
           cd /opt/sisa
           if [[ ! -f .env ]]; then
             echo "Missing /opt/sisa/.env — copy .env.example to /opt/sisa/.env first." >&2
@@ -148,3 +163,6 @@ jobs:
           docker compose -f compose.staging.yaml ps
           docker image prune -f
           REMOTE
+          chmod 700 "$REMOTE_SCRIPT"
+          scp "${SSH_OPTS[@]}" -- "$REMOTE_SCRIPT" "${SSH_USER}@${SSH_HOST}:/opt/sisa/deploy/.run-deploy.sh"
+          printf '%s' "$GHCR_TOKEN" | ssh "${SSH_OPTS[@]}" -- "${SSH_USER}@${SSH_HOST}" "/opt/sisa/deploy/.run-deploy.sh"

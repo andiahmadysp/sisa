@@ -38,7 +38,8 @@ async fn main() {
             println!("Migrations applied.");
         }
         ["admin", "create-user", username, password] => {
-            db::create_user(&pool, username, username, password)
+            let trimmed = username.trim();
+            db::create_user(&pool, trimmed, trimmed, password)
                 .await
                 .expect("create user");
             println!("User created.");
@@ -85,5 +86,23 @@ async fn main() {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }

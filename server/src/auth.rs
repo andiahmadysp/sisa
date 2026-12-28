@@ -12,6 +12,13 @@ pub const SESSION_REFRESH_INTERVAL_SECS: i64 = 3600;
 pub const MAX_FAILED_LOGINS: i64 = 5;
 pub const LOCKOUT_MINUTES: i64 = 15;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
+pub const MAX_USERNAME_BYTES: usize = 128;
+pub const MAX_ARGON2_CONCURRENCY: usize = 4;
+
+fn argon2_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_ARGON2_CONCURRENCY))
+}
 
 // PRD Section 12.1: Argon2id with at least 19 MiB (19456 KiB), 2 iterations, parallelism 1.
 fn hasher() -> Argon2<'static> {
@@ -20,6 +27,9 @@ fn hasher() -> Argon2<'static> {
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
+    if password.is_empty() {
+        return Err("Password cannot be empty".to_string());
+    }
     if password.len() > MAX_PASSWORD_BYTES {
         return Err("Password too long".to_string());
     }
@@ -42,15 +52,23 @@ pub fn verify_password(password: &str, encoded_hash: &str) -> bool {
 }
 
 pub async fn hash_password_async(password: String) -> Result<String, String> {
+    let _permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await
         .map_err(|e| e.to_string())?
 }
 
-pub async fn verify_password_async(password: String, encoded_hash: String) -> bool {
-    tokio::task::spawn_blocking(move || verify_password(&password, &encoded_hash))
-        .await
-        .unwrap_or(false)
+/// Bounded Argon2id verification (`None` when all concurrency permits are busy -> caller returns 503).
+pub async fn verify_password_bounded(password: String, encoded_hash: String) -> Option<bool> {
+    let _permit = argon2_semaphore().try_acquire().ok()?;
+    Some(
+        tokio::task::spawn_blocking(move || verify_password(&password, &encoded_hash))
+            .await
+            .unwrap_or(false),
+    )
 }
 
 /// Generate a random 256-bit (32-byte) hex-encoded session token (PRD Section 12.2).
