@@ -861,7 +861,7 @@ impl Store {
             .or_else(|| Some("bills".to_string()));
         let uid = self.active_user_id()?;
         let effective = self.get_effective_period_setting(today)?;
-        let (ps, _) = period_bounds(today, effective.period_start_day);
+        let (ps, pe) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -899,7 +899,7 @@ impl Store {
                 old.effective_until = Some(prev_end_str);
                 old.updated_at = now.clone();
                 self.upsert_recurring_row(&old, true)?;
-                self.sync_current_period_recurring_entry(&uid, &old.id, ps, None, &now)?;
+                self.sync_current_period_recurring_entry(&uid, &old.id, ps, pe, None, &now)?;
                 Uuid::new_v4().to_string()
             } else {
                 old.id
@@ -927,6 +927,7 @@ impl Store {
             &uid,
             &rule.id,
             ps,
+            pe,
             if is_active { Some(&rule) } else { None },
             &now,
         )?;
@@ -938,7 +939,7 @@ impl Store {
     pub fn delete_recurring_rule(&mut self, id: &str, today: NaiveDate) -> Result<(), SisaError> {
         let uid = self.active_user_id()?;
         let effective = self.get_effective_period_setting(today)?;
-        let (ps, _) = period_bounds(today, effective.period_start_day);
+        let (ps, pe) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -966,7 +967,7 @@ impl Store {
             }
             rule.updated_at = now.clone();
             self.upsert_recurring_row(&rule, true)?;
-            self.sync_current_period_recurring_entry(&uid, &rule.id, ps, None, &now)?;
+            self.sync_current_period_recurring_entry(&uid, &rule.id, ps, pe, None, &now)?;
             self.last_materialized_key = None;
         }
         Ok(())
@@ -977,14 +978,13 @@ impl Store {
         uid: &str,
         rule_id: &str,
         period_start: NaiveDate,
+        period_end: NaiveDate,
         active_rule: Option<&RecurringRule>,
         now: &str,
     ) -> Result<(), SisaError> {
         let eid = recurring_entry_id(uid, rule_id, period_start);
         match active_rule {
             Some(r) => {
-                let settings = self.get_user_settings()?;
-                let (_, period_end) = period_bounds(period_start, settings.period_start_day);
                 let charge_date = recurring_charge_date(period_start, period_end, r.day_of_month);
                 self.conn
                     .execute(
@@ -1126,6 +1126,14 @@ impl Store {
         days: &[String],
         today: NaiveDate,
     ) -> Result<i64, SisaError> {
+        for day in days {
+            if !is_valid_iso_date(day) {
+                return Err(SisaError::InvalidInput(
+                    "Date must be YYYY-MM-DD".to_string(),
+                ));
+            }
+        }
+        let uid = self.active_user_id()?;
         let setting = self.get_effective_period_setting(today)?;
         let entries = self.list_active_entries()?;
         let no_spend = self.list_no_spend_days()?;
@@ -1134,9 +1142,35 @@ impl Store {
             self.mark_no_spend(days)?;
             return Ok(0);
         }
+        let existing_estimates: std::collections::HashSet<&str> = entries
+            .iter()
+            .filter(|e| e.is_estimate && e.deleted_at.is_none())
+            .map(|e| e.spent_on.as_str())
+            .collect();
+        let now = now_rfc3339();
+        let tx = self.conn.transaction().map_err(map_db)?;
         for day in days {
-            self.add_entry("Estimated day", estimate, None, day, "gap", true)?;
+            if existing_estimates.contains(day.as_str()) {
+                continue;
+            }
+            let entry = Entry {
+                id: Uuid::new_v4().to_string(),
+                user_id: uid.clone(),
+                name: "Estimated day".to_string(),
+                amount: estimate,
+                category_id: None,
+                spent_on: day.clone(),
+                recurring_id: None,
+                is_estimate: true,
+                source: "gap".to_string(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                deleted_at: None,
+                excluded_from_stats: false,
+            };
+            upsert_entry_row_on(&tx, &entry, true)?;
         }
+        tx.commit().map_err(map_db)?;
         Ok(estimate)
     }
 
@@ -1408,8 +1442,25 @@ impl Store {
                 })
                 .collect();
         }
-        let valid = |d: &Option<String>| d.clone().filter(|s| is_valid_iso_date(s));
-        match (valid(&period.date_from), valid(&period.date_to)) {
+        let parse_opt = |d: &Option<String>| -> Result<Option<String>, SisaError> {
+            match d.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => Ok(None),
+                Some(s) if is_valid_iso_date(s) => Ok(Some(s.to_string())),
+                Some(_) => Err(SisaError::InvalidInput(
+                    "Date must be YYYY-MM-DD".to_string(),
+                )),
+            }
+        };
+        let from = parse_opt(&period.date_from)?;
+        let to = parse_opt(&period.date_to)?;
+        if let (Some(f), Some(t)) = (from.as_deref(), to.as_deref())
+            && f > t
+        {
+            return Err(SisaError::InvalidInput(
+                "Start date must be on or before end date".to_string(),
+            ));
+        }
+        match (from, to) {
             (None, None) => Ok(Vec::new()),
             (from, to) => Ok(vec![(
                 from.unwrap_or_else(|| "0000-01-01".to_string()),
@@ -2121,7 +2172,7 @@ fn group_entries_by_name(entries: &[Entry]) -> Vec<HistoryNameGroup> {
         });
         item.count += 1;
         if counts_in_report(e) {
-            item.total += e.amount;
+            item.total = item.total.saturating_add(e.amount);
         }
     }
     let mut out: Vec<HistoryNameGroup> = grouped.into_values().collect();
@@ -2968,5 +3019,28 @@ mod tests {
             .apply_sync_response_for("user_a", &payload, &resp)
             .unwrap();
         assert_eq!(store.get_meta("server_seq").unwrap().as_deref(), Some("10"));
+
+        // Buffer 0% persists and produces zero buffer_amount.
+        let updated = store
+            .update_settings(Some(1_000_000), 0, 1, day("2026-12-10"))
+            .unwrap();
+        assert_eq!(updated.buffer_percent, 0);
+        let snap = store.home_snapshot(day("2026-12-10"), 0).unwrap();
+        assert_eq!(snap.budget.buffer_percent, 0);
+        assert_eq!(snap.budget.buffer_amount, 0);
+
+        // Invalid custom period dates return an error instead of widening to all time.
+        let bad_period = Period {
+            months: vec![],
+            date_from: Some("bad-date".into()),
+            date_to: None,
+        };
+        assert!(store.period_ranges(&bad_period, day("2026-12-10")).is_err());
+        let reversed = Period {
+            months: vec![],
+            date_from: Some("2026-12-10".into()),
+            date_to: Some("2026-12-01".into()),
+        };
+        assert!(store.period_ranges(&reversed, day("2026-12-10")).is_err());
     }
 }

@@ -29,10 +29,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,19 +101,24 @@ fun SettingsScreen(
     var editingRule by remember { mutableStateOf<RecurringRule?>(null) }
     var showAddRuleDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
 
     val commitCap: () -> Unit = {
         val parsed = capText.toLongOrNull()?.takeIf { it > 0L }
-        if (parsed != null && parsed != settings.monthlyBudget) {
+        if (!signingOut && parsed != null && parsed != settings.monthlyBudget) {
             onUpdateBudget(parsed, settings.bufferPercent, settings.periodStartDay)
         }
+    }
+    val latestCommitCap by rememberUpdatedState(commitCap)
+    DisposableEffect(Unit) {
+        onDispose { latestCommitCap() }
     }
     val effectiveCap: () -> Long? = {
         capText.toLongOrNull()?.takeIf { it > 0L } ?: settings.monthlyBudget
     }
 
     val bufferOptions = listOf(0, 10, 20)
-    val selectedBufferIndex = bufferOptions.indexOf(settings.bufferPercent).coerceAtLeast(1)
+    val selectedBufferIndex = bufferOptionIndex(settings.bufferPercent)
 
     Column(
         modifier = Modifier
@@ -120,7 +127,13 @@ fun SettingsScreen(
             .systemBarsPadding()
             .imePadding(),
     ) {
-        ScreenTopBar(title = "Settings", onBack = onBack)
+        ScreenTopBar(
+            title = "Settings",
+            onBack = {
+                commitCap()
+                onBack()
+            },
+        )
 
         Column(
             verticalArrangement = Arrangement.spacedBy(SisaSpacing.CardGap),
@@ -561,6 +574,7 @@ fun SettingsScreen(
                         if (!offlineMode && pendingSyncCount > 0L) {
                             showSignOutConfirm = true
                         } else {
+                            signingOut = true
                             onSignOut()
                         }
                     },
@@ -652,11 +666,23 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val day = (dayInput.toIntOrNull() ?: 1).coerceIn(1, 31)
-                    onUpdateBudget(effectiveCap(), settings.bufferPercent, day)
-                    showStartDayDialog = false
-                }) { Text("Save", color = colors.primary, fontWeight = FontWeight.Bold) }
+                val parsedDay = dayInput.toIntOrNull()
+                val validDay = parsedDay != null && parsedDay in 1..31
+                TextButton(
+                    enabled = validDay,
+                    onClick = {
+                        if (parsedDay != null && parsedDay in 1..31) {
+                            onUpdateBudget(effectiveCap(), settings.bufferPercent, parsedDay)
+                            showStartDayDialog = false
+                        }
+                    },
+                ) {
+                    Text(
+                        "Save",
+                        color = if (validDay) colors.primary else colors.muted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showStartDayDialog = false }) { Text("Cancel", color = colors.muted) }
@@ -680,6 +706,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showSignOutConfirm = false
+                    signingOut = true
                     onSignOut()
                 }) { Text("Sign out anyway", color = colors.over, fontWeight = FontWeight.Bold) }
             },
@@ -771,12 +798,14 @@ private fun RecurringRuleDialog(
         },
         confirmButton = {
             val amt = amountText.toLongOrNull() ?: 0L
-            val canSave = name.isNotBlank() && amt > 0L
+            val dom = dayText.toIntOrNull()
+            val canSave = name.isNotBlank() && amt > 0L && dom != null && dom in 1..31
             TextButton(
                 enabled = canSave,
                 onClick = {
-                    val dom = (dayText.toIntOrNull() ?: 1).coerceIn(1, 31)
-                    onSave(name.trim(), amt, dom, active)
+                    if (dom != null && dom in 1..31) {
+                        onSave(name.trim(), amt, dom, active)
+                    }
                 },
             ) {
                 Text(
@@ -842,6 +871,11 @@ private fun formatCyclePreview(startDay: Int, todayIso: String): CyclePreview {
         range = "${start.format(cycleShortFormatter)} – ${end.format(cycleShortFormatter)}",
         endDay = end.dayOfMonth,
     )
+}
+
+internal fun bufferOptionIndex(bufferPercent: Int): Int {
+    val idx = listOf(0, 10, 20).indexOf(bufferPercent)
+    return if (idx >= 0) idx else 1
 }
 
 private fun ordinalDay(day: Int): String = when {

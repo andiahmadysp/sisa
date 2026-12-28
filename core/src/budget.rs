@@ -341,7 +341,7 @@ pub fn find_gap_days(
 ) -> Vec<String> {
     let mut active_days: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for e in entries {
-        if counts_as_spending(e) {
+        if counts_as_spending(e) || (e.is_estimate && e.deleted_at.is_none()) {
             active_days.insert(e.spent_on.as_str());
         }
     }
@@ -393,7 +393,8 @@ pub fn compute_gap_estimate(
         {
             continue;
         }
-        *daily_totals.entry(e.spent_on.as_str()).or_insert(0) += e.amount;
+        let slot = daily_totals.entry(e.spent_on.as_str()).or_insert(0);
+        *slot = slot.saturating_add(e.amount);
     }
 
     for d in no_spend_days {
@@ -410,7 +411,9 @@ pub fn compute_gap_estimate(
     filled_dates.sort_by(|a, b| b.0.cmp(a.0));
     filled_dates.truncate(14);
 
-    let sum: i64 = filled_dates.iter().map(|(_, v)| *v).sum();
+    let sum: i64 = filled_dates
+        .iter()
+        .fold(0i64, |acc, (_, v)| acc.saturating_add(*v));
     floor500(sum / filled_dates.len() as i64)
 }
 
@@ -423,7 +426,7 @@ pub fn build_week_bars(
     gap_days: &[String],
 ) -> (Vec<DayBar>, i64, f64) {
     let (period_start, period_end) = period_bounds(today, setting.period_start_day);
-    let spendable = current.free - current.buffer_amount;
+    let spendable = current.free.saturating_sub(current.buffer_amount);
     let earliest_bar = today - Duration::days(6);
 
     let mut day_totals: HashMap<NaiveDate, i64> = HashMap::new();
@@ -434,7 +437,8 @@ pub fn build_week_bars(
         if let Ok(d) = NaiveDate::parse_from_str(&e.spent_on, "%Y-%m-%d")
             && ((d >= period_start && d <= period_end) || (d >= earliest_bar && d <= today))
         {
-            *day_totals.entry(d).or_insert(0) += e.amount;
+            let slot = day_totals.entry(d).or_insert(0);
+            *slot = slot.saturating_add(e.amount);
         }
     }
 
@@ -445,7 +449,7 @@ pub fn build_week_bars(
     let mut cursor = period_start;
     while cursor <= period_end {
         prefix_before.push(running);
-        running += *day_totals.get(&cursor).unwrap_or(&0);
+        running = running.saturating_add(*day_totals.get(&cursor).unwrap_or(&0));
         cursor += Duration::days(1);
     }
 
@@ -461,7 +465,7 @@ pub fn build_week_bars(
             let idx = (day - period_start).num_days() as usize;
             let before = prefix_before.get(idx).copied().unwrap_or(0);
             let days_rem = ((period_end - day).num_days() + 1).max(1);
-            floor500((spendable - before).max(0) / days_rem)
+            floor500(spendable.saturating_sub(before).max(0) / days_rem)
         } else {
             current.daily_limit
         };
@@ -488,8 +492,11 @@ pub fn build_week_bars(
             let is_today = day == today;
             let is_missing = gap_set.contains(key.as_str());
             let is_over = current.has_cap && limit > 0 && spent > limit && !is_missing;
-            let is_low =
-                is_today && current.has_cap && limit > 0 && !is_over && spent > (limit * 7 / 10);
+            let is_low = is_today
+                && current.has_cap
+                && limit > 0
+                && !is_over
+                && spent > ((limit as i128 * 7) / 10) as i64;
             let is_capped = current.daily_limit > 0 && spent > cap_top && !is_missing;
             DayBar {
                 date: key,
@@ -517,7 +524,8 @@ pub fn build_week_bars(
 pub fn build_category_breakdown(entries: &[Entry]) -> Vec<CategoryTotal> {
     let mut totals: HashMap<&str, i64> = HashMap::new();
     for e in entries.iter().filter(|e| counts_in_report(e)) {
-        *totals.entry(report_category(e)).or_insert(0) += e.amount;
+        let slot = totals.entry(report_category(e)).or_insert(0);
+        *slot = slot.saturating_add(e.amount);
     }
     let mut out: Vec<CategoryTotal> = totals
         .into_iter()

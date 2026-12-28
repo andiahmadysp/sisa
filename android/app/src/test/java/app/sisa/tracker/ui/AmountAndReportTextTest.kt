@@ -3,6 +3,7 @@ package app.sisa.tracker.ui
 import androidx.compose.ui.text.AnnotatedString
 import app.sisa.tracker.ui.components.ThousandsSeparators
 import app.sisa.tracker.ui.components.amountDigits
+import app.sisa.tracker.ui.screens.bufferOptionIndex
 import app.sisa.tracker.ui.screens.reportSentence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,5 +42,14 @@ class AmountAndReportTextTest {
         )
         assertNull(sentence("uncategorized" to 10))
         assertNull(sentence("uncategorized" to 80, "coffee" to 20))
+    }
+
+    @Test
+    fun bufferOptionIndexPreservesZeroTenAndTwenty() {
+        assertEquals(0, bufferOptionIndex(0))
+        assertEquals(1, bufferOptionIndex(10))
+        assertEquals(2, bufferOptionIndex(20))
+        assertEquals(1, bufferOptionIndex(-5))
+        assertEquals(1, bufferOptionIndex(15))
     }
 }
