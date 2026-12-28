@@ -893,19 +893,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveRecurringRule(id: String?, name: String, amount: Long, dayOfMonth: Int, isActive: Boolean) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                core.saveRecurringRule(id, name, amount, dayOfMonth, "bills", isActive, _state.value.todayIso)
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    core.saveRecurringRule(id, name, amount, dayOfMonth, "bills", isActive, _state.value.todayIso)
+                }
             }
             refreshSettingsAndBudget(_state.value.todayIso)
-            triggerBackgroundSync()
+            if (saved.isSuccess) {
+                triggerBackgroundSync()
+            }
         }
     }
 
     fun deleteRecurringRule(id: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { core.deleteRecurringRule(id, _state.value.todayIso) }
+            val deleted = withContext(Dispatchers.IO) {
+                runCatching { core.deleteRecurringRule(id, _state.value.todayIso) }
+            }
             refreshSettingsAndBudget(_state.value.todayIso)
-            triggerBackgroundSync()
+            if (deleted.isSuccess) {
+                triggerBackgroundSync()
+            }
         }
     }
 

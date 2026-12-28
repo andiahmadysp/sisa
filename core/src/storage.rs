@@ -8,8 +8,9 @@ use uuid::Uuid;
 use crate::budget::{
     build_category_breakdown, build_week_bars, clamp_day_in_month, compute_budget,
     compute_gap_estimate, counted_total, counts_in_report, find_gap_days, is_fixed_bill,
-    is_newer_ts, is_valid_iso_date, jakarta_today, now_rfc3339, period_bounds,
-    recurring_charge_date, recurring_entry_id, report_category,
+    is_newer_ts, is_rule_effective_in_period, is_valid_iso_date, jakarta_today, now_rfc3339,
+    period_bounds, recurring_charge_date, recurring_charge_month, recurring_entry_id,
+    report_category,
 };
 use crate::categories::{
     UserRuleMatcher, categorize_with_matcher, default_categories, is_valid_category, normalize_text,
@@ -861,7 +862,7 @@ impl Store {
             .or_else(|| Some("bills".to_string()));
         let uid = self.active_user_id()?;
         let effective = self.get_effective_period_setting(today)?;
-        let (ps, pe) = period_bounds(today, effective.period_start_day);
+        let (ps, _pe) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -892,14 +893,36 @@ impl Store {
             None => None,
         };
 
+        let clamped_dom = day_of_month.clamp(1, 31);
+        if is_active {
+            let dup: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM recurring_rules
+                     WHERE user_id = ?1 AND deleted_at IS NULL AND effective_until IS NULL
+                       AND is_active = 1 AND LOWER(TRIM(name)) = LOWER(?2)
+                       AND amount = ?3 AND day_of_month = ?4
+                       AND (?5 IS NULL OR id != ?5)
+                     LIMIT 1",
+                    params![uid, clean_name, amount, clamped_dom, id.as_deref()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(map_db)?;
+            if dup.is_some() {
+                return Err(SisaError::InvalidInput(
+                    "This fixed bill already exists".to_string(),
+                ));
+            }
+        }
+
         // If editing a rule that already applied to a previous period, close the old row at prev_end
-        // and create a fresh rule starting this period so past months stay untouched (fixes finding #3).
+        // and create a fresh rule starting this period so past months stay untouched.
         let rule_id = if let Some(mut old) = existing {
             if old.effective_from < ps_str {
                 old.effective_until = Some(prev_end_str);
                 old.updated_at = now.clone();
                 self.upsert_recurring_row(&old, true)?;
-                self.sync_current_period_recurring_entry(&uid, &old.id, ps, pe, None, &now)?;
                 Uuid::new_v4().to_string()
             } else {
                 old.id
@@ -913,7 +936,7 @@ impl Store {
             user_id: uid.clone(),
             name: clean_name.to_string(),
             amount,
-            day_of_month: day_of_month.clamp(1, 31),
+            day_of_month: clamped_dom,
             category_id: valid_cat,
             is_active,
             effective_from: ps_str,
@@ -922,15 +945,6 @@ impl Store {
             deleted_at: None,
         };
         self.upsert_recurring_row(&rule, true)?;
-        // Keep current period materialized entry aligned (or soft-deleted if paused).
-        self.sync_current_period_recurring_entry(
-            &uid,
-            &rule.id,
-            ps,
-            pe,
-            if is_active { Some(&rule) } else { None },
-            &now,
-        )?;
         self.last_materialized_key = None;
         self.materialize_recurring_for_period(today)?;
         Ok(rule)
@@ -939,7 +953,7 @@ impl Store {
     pub fn delete_recurring_rule(&mut self, id: &str, today: NaiveDate) -> Result<(), SisaError> {
         let uid = self.active_user_id()?;
         let effective = self.get_effective_period_setting(today)?;
-        let (ps, pe) = period_bounds(today, effective.period_start_day);
+        let (ps, _pe) = period_bounds(today, effective.period_start_day);
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let prev_end_str = (ps - chrono::Duration::days(1))
             .format("%Y-%m-%d")
@@ -967,51 +981,8 @@ impl Store {
             }
             rule.updated_at = now.clone();
             self.upsert_recurring_row(&rule, true)?;
-            self.sync_current_period_recurring_entry(&uid, &rule.id, ps, pe, None, &now)?;
             self.last_materialized_key = None;
-        }
-        Ok(())
-    }
-
-    fn sync_current_period_recurring_entry(
-        &self,
-        uid: &str,
-        rule_id: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
-        active_rule: Option<&RecurringRule>,
-        now: &str,
-    ) -> Result<(), SisaError> {
-        let eid = recurring_entry_id(uid, rule_id, period_start);
-        match active_rule {
-            Some(r) => {
-                let charge_date = recurring_charge_date(period_start, period_end, r.day_of_month);
-                self.conn
-                    .execute(
-                        "UPDATE entries SET name = ?1, amount = ?2, category_id = ?3, spent_on = ?4,
-                         deleted_at = NULL, updated_at = ?5, dirty = 1
-                         WHERE id = ?6 AND user_id = ?7",
-                        params![
-                            r.name,
-                            r.amount,
-                            r.category_id,
-                            charge_date.format("%Y-%m-%d").to_string(),
-                            now,
-                            eid,
-                            uid
-                        ],
-                    )
-                    .map_err(map_db)?;
-            }
-            None => {
-                self.conn
-                    .execute(
-                        "UPDATE entries SET deleted_at = ?1, updated_at = ?1, dirty = 1
-                         WHERE id = ?2 AND user_id = ?3 AND deleted_at IS NULL",
-                        params![now, eid, uid],
-                    )
-                    .map_err(map_db)?;
-            }
+            self.materialize_recurring_for_period(today)?;
         }
         Ok(())
     }
@@ -1020,60 +991,133 @@ impl Store {
         upsert_recurring_row_on(&self.conn, rule, dirty)
     }
 
-    /// Generate deterministic recurring entries keyed on `(uid, rule_id, period_start)`
-    /// so editing `day_of_month` never duplicates a bill in the same period.
+    /// Reconcile recurring entries for the current cycle `[ps, pe]`.
+    /// Entries are keyed by `(uid, rule_id, charge_month)` so changing `period_start_day`
+    /// never duplicates a bill, and any stale/orphan/duplicate recurring row inside `[ps, pe]`
+    /// is soft-deleted automatically.
     pub fn materialize_recurring_for_period(&mut self, today: NaiveDate) -> Result<i64, SisaError> {
         let uid = self.active_user_id()?;
         let setting = self.get_effective_period_setting(today)?;
         let (ps, pe) = period_bounds(today, setting.period_start_day);
-        let cache_key = format!("{uid}:{ps}:{today}");
+        let cache_key = format!("{uid}:{ps}:{pe}:{today}");
         if self.last_materialized_key.as_deref() == Some(cache_key.as_str()) {
             return Ok(0);
         }
         let rules = self.list_all_recurring_rules_for_budget()?;
-        let mut inserted = 0i64;
-        let now = now_rfc3339();
         let ps_str = ps.format("%Y-%m-%d").to_string();
         let pe_str = pe.format("%Y-%m-%d").to_string();
+        let now = now_rfc3339();
+        let mut expected_ids = std::collections::HashSet::new();
+        let mut changed_rows = 0i64;
 
+        let tx = self.conn.transaction().map_err(map_db)?;
         for rule in rules {
-            if !rule.is_active
-                || rule.deleted_at.is_some()
-                || rule.effective_from > pe_str
-                || rule
-                    .effective_until
-                    .as_deref()
-                    .is_some_and(|e| e < ps_str.as_str())
-            {
+            if !is_rule_effective_in_period(&rule, pe) {
                 continue;
             }
-            let charge_date = recurring_charge_date(ps, pe, rule.day_of_month);
+            let charge_date =
+                recurring_charge_date(ps, pe, setting.period_start_day, rule.day_of_month);
             if charge_date > today {
                 continue;
             }
-            let eid = recurring_entry_id(&uid, &rule.id, ps);
-            let changed = self
-                .conn
-                .execute(
-                    "INSERT OR IGNORE INTO entries (id, user_id, name, amount, category_id, spent_on, recurring_id,
-                                                    is_estimate, source, created_at, updated_at, deleted_at, excluded_from_stats, dirty)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'recurring', ?8, ?8, NULL, 0, 1)",
-                    params![
-                        eid,
-                        uid,
-                        rule.name,
-                        rule.amount,
-                        rule.category_id,
-                        charge_date.format("%Y-%m-%d").to_string(),
-                        rule.id,
-                        now
-                    ],
+            let month_key = recurring_charge_month(charge_date);
+            let eid = recurring_entry_id(&uid, &rule.id, month_key);
+            let spent_on = charge_date.format("%Y-%m-%d").to_string();
+            expected_ids.insert(eid.clone());
+
+            type EntryState = (String, String, i64, Option<String>, String, Option<String>);
+            let existing: Option<EntryState> = tx
+                .query_row(
+                    "SELECT user_id, name, amount, category_id, spent_on, deleted_at
+                     FROM entries WHERE id = ?1",
+                    params![eid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(map_db)?;
+
+            match existing {
+                None => {
+                    tx.execute(
+                        "INSERT INTO entries (id, user_id, name, amount, category_id, spent_on, recurring_id,
+                                              is_estimate, source, created_at, updated_at, deleted_at, excluded_from_stats, dirty)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'recurring', ?8, ?8, NULL, 0, 1)",
+                        params![eid, uid, rule.name, rule.amount, rule.category_id, spent_on, rule.id, now],
+                    )
+                    .map_err(map_db)?;
+                    changed_rows += 1;
+                }
+                Some((owner, name, amt, cat, date, deleted))
+                    if owner == uid
+                        && (name != rule.name
+                            || amt != rule.amount
+                            || cat != rule.category_id
+                            || date != spent_on
+                            || deleted.is_some()) =>
+                {
+                    tx.execute(
+                        "UPDATE entries
+                         SET name = ?1, amount = ?2, category_id = ?3, spent_on = ?4,
+                             recurring_id = ?5, is_estimate = 0, source = 'recurring',
+                             deleted_at = NULL, excluded_from_stats = 0, updated_at = ?6, dirty = 1
+                         WHERE id = ?7 AND user_id = ?8",
+                        params![
+                            rule.name,
+                            rule.amount,
+                            rule.category_id,
+                            spent_on,
+                            rule.id,
+                            now,
+                            eid,
+                            uid
+                        ],
+                    )
+                    .map_err(map_db)?;
+                    changed_rows += 1;
+                }
+                Some(_) => {}
+            }
+        }
+
+        // Soft-delete any active recurring entry in `[ps, pe]` that is no longer expected
+        // (covers legacy period_start-keyed duplicates, future-shifted bills, pauses, deletes, and closed rule versions).
+        let stale_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM entries
+                     WHERE user_id = ?1 AND recurring_id IS NOT NULL AND deleted_at IS NULL
+                       AND spent_on BETWEEN ?2 AND ?3",
                 )
                 .map_err(map_db)?;
-            inserted += changed as i64;
+            let rows = stmt
+                .query_map(params![uid, ps_str, pe_str], |r| r.get(0))
+                .map_err(map_db)?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(map_db)?
+        };
+        for stale_id in stale_ids {
+            if !expected_ids.contains(&stale_id) {
+                let updated = tx
+                    .execute(
+                        "UPDATE entries SET deleted_at = ?1, updated_at = ?1, dirty = 1
+                         WHERE id = ?2 AND user_id = ?3 AND deleted_at IS NULL",
+                        params![now, stale_id, uid],
+                    )
+                    .map_err(map_db)?;
+                changed_rows += updated as i64;
+            }
         }
+        tx.commit().map_err(map_db)?;
         self.last_materialized_key = Some(cache_key);
-        Ok(inserted)
+        Ok(changed_rows)
     }
 
     pub fn list_no_spend_days(&self) -> Result<Vec<NoSpendDay>, SisaError> {
@@ -3042,5 +3086,181 @@ mod tests {
             date_to: Some("2026-12-01".into()),
         };
         assert!(store.period_ranges(&reversed, day("2026-12-10")).is_err());
+    }
+
+    #[test]
+    fn recurring_bill_cycle_changes_never_duplicate_and_clean_legacy_orphans() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("andi", "andi").unwrap();
+        let today = day("2026-12-28");
+        store
+            .update_settings(Some(3_000_000), 10, 1, today)
+            .unwrap();
+        let rule = store
+            .save_recurring_rule(
+                None,
+                "Kos",
+                750_000,
+                28,
+                Some("bills".to_string()),
+                true,
+                today,
+            )
+            .unwrap();
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+
+        // Changing budget cycle across multiple start days must never duplicate today's entry.
+        for start_day in [25, 28, 29, 1, 15, 25] {
+            store
+                .update_settings(Some(3_000_000), 10, start_day, today)
+                .unwrap();
+            let snap = store.home_snapshot(today, 0).unwrap();
+            assert_eq!(snap.budget.fixed_bills, 750_000);
+            let active = store.list_active_entries().unwrap();
+            assert_eq!(active.len(), 1, "start_day={start_day}");
+            assert_eq!(active[0].spent_on, "2026-12-28");
+            assert_eq!(store.materialize_recurring_for_period(today).unwrap(), 0);
+        }
+
+        // Simulate two legacy period_start-keyed duplicate entries on today for the same rule.
+        for legacy_id in ["legacy-dup-1", "legacy-dup-2"] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO entries (id, user_id, name, amount, category_id, spent_on, recurring_id,
+                                          is_estimate, source, created_at, updated_at, deleted_at, excluded_from_stats, dirty)
+                     VALUES (?1, 'andi', 'Kos', 750000, 'bills', '2026-12-28', ?2, 0, 'recurring',
+                             '2026-12-28T00:00:00Z', '2026-12-28T00:00:00Z', NULL, 0, 0)",
+                    params![legacy_id, rule.id],
+                )
+                .unwrap();
+        }
+        assert_eq!(store.list_active_entries().unwrap().len(), 3);
+        store.invalidate_caches();
+        assert_eq!(store.materialize_recurring_for_period(today).unwrap(), 2);
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+
+        // Editing amount after shifting period_start_day closes the old version without orphans or double count.
+        let edited = store
+            .save_recurring_rule(
+                Some(rule.id.clone()),
+                "Kos",
+                800_000,
+                28,
+                Some("bills".to_string()),
+                true,
+                today,
+            )
+            .unwrap();
+        let active = store.list_active_entries().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].amount, 800_000);
+        assert_eq!(active[0].recurring_id.as_deref(), Some(edited.id.as_str()));
+        store
+            .update_settings(Some(3_000_000), 10, 1, today)
+            .unwrap();
+        assert_eq!(
+            store.home_snapshot(today, 0).unwrap().budget.fixed_bills,
+            800_000
+        );
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+
+        // Moving charge day into the future removes today's entry instead of writing a future date.
+        let future = store
+            .save_recurring_rule(
+                Some(edited.id.clone()),
+                "Kos",
+                800_000,
+                30,
+                Some("bills".to_string()),
+                true,
+                today,
+            )
+            .unwrap();
+        assert!(store.list_active_entries().unwrap().is_empty());
+
+        // Moving back to today revives the single entry; pausing removes it; unpausing revives it.
+        let today_again = store
+            .save_recurring_rule(
+                Some(future.id),
+                "Kos",
+                800_000,
+                28,
+                Some("bills".to_string()),
+                true,
+                today,
+            )
+            .unwrap();
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+        let paused = store
+            .save_recurring_rule(
+                Some(today_again.id),
+                "Kos",
+                800_000,
+                28,
+                Some("bills".to_string()),
+                false,
+                today,
+            )
+            .unwrap();
+        assert!(store.list_active_entries().unwrap().is_empty());
+        let resumed = store
+            .save_recurring_rule(
+                Some(paused.id),
+                "Kos",
+                800_000,
+                28,
+                Some("bills".to_string()),
+                true,
+                today,
+            )
+            .unwrap();
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+
+        // Deleting after shifting cycle cleans up the active entry inside the current cycle.
+        store
+            .update_settings(Some(3_000_000), 10, 25, today)
+            .unwrap();
+        store.delete_recurring_rule(&resumed.id, today).unwrap();
+        assert!(store.list_active_entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_active_recurring_rule_is_rejected() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("andi", "andi").unwrap();
+        let today = day("2026-12-28");
+        let first = store
+            .save_recurring_rule(None, "Kos", 750_000, 28, None, true, today)
+            .unwrap();
+        let dup = store.save_recurring_rule(None, "  kos ", 750_000, 28, None, true, today);
+        assert!(matches!(dup, Err(SisaError::InvalidInput(_))));
+        assert_eq!(store.list_recurring_rules().unwrap().len(), 1);
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
+
+        // Different amount is allowed, but editing it into an exact duplicate is rejected.
+        let second = store
+            .save_recurring_rule(None, "Kos", 800_000, 28, None, true, today)
+            .unwrap();
+        let edit_dup = store.save_recurring_rule(
+            Some(second.id.clone()),
+            "kos",
+            750_000,
+            28,
+            None,
+            true,
+            today,
+        );
+        assert!(matches!(edit_dup, Err(SisaError::InvalidInput(_))));
+
+        // Pausing the first rule allows activating a matching one.
+        store
+            .save_recurring_rule(Some(first.id), "Kos", 750_000, 28, None, false, today)
+            .unwrap();
+        assert!(
+            store
+                .save_recurring_rule(Some(second.id), "Kos", 750_000, 28, None, true, today)
+                .is_ok()
+        );
     }
 }

@@ -52,10 +52,18 @@ pub fn is_valid_iso_date(value: &str) -> bool {
     value.len() == 10 && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
-/// Deterministic UUIDv5 for recurring entries so a rule never charges twice in a period (PRD 10/F7).
-pub fn recurring_entry_id(user_id: &str, rule_id: &str, period_date: NaiveDate) -> String {
-    let key = format!("{user_id}:{rule_id}:{}", period_date.format("%Y-%m-%d"));
+/// Deterministic UUIDv5 for recurring entries keyed by `(user_id, rule_id, charge_month)`
+/// so changing `period_start_day` can never duplicate a bill within the same calendar month.
+pub fn recurring_entry_id(user_id: &str, rule_id: &str, charge_month: NaiveDate) -> String {
+    let month_start = NaiveDate::from_ymd_opt(charge_month.year(), charge_month.month(), 1)
+        .unwrap_or(charge_month);
+    let key = format!("{user_id}:{rule_id}:{}", month_start.format("%Y-%m-%d"));
     Uuid::new_v5(&RECURRING_NAMESPACE, key.as_bytes()).to_string()
+}
+
+/// First day of the calendar month for a charge date (stable across `period_start_day` changes).
+pub fn recurring_charge_month(charge_date: NaiveDate) -> NaiveDate {
+    NaiveDate::from_ymd_opt(charge_date.year(), charge_date.month(), 1).unwrap_or(charge_date)
 }
 
 /// Clamp `day` to the last valid calendar day of `(year, month)`.
@@ -101,25 +109,27 @@ pub fn period_bounds(date: NaiveDate, period_start_day: i32) -> (NaiveDate, Naiv
 }
 
 /// Date on which a recurring rule charges within `[period_start, period_end]`.
+/// Uses `period_start_day` so each cycle maps 1-to-1 to a single calendar month even in February
+/// when `period_start_day` is 29..=31.
 pub fn recurring_charge_date(
     period_start: NaiveDate,
     period_end: NaiveDate,
+    period_start_day: i32,
     day_of_month: i32,
 ) -> NaiveDate {
+    let start_dom = period_start_day.clamp(1, 31);
     let dom = day_of_month.clamp(1, 31) as u32;
-    let cand1 = clamp_day_in_month(period_start.year(), period_start.month(), dom);
-    if cand1 >= period_start && cand1 <= period_end {
-        return cand1;
-    }
-    let cand2 = clamp_day_in_month(period_end.year(), period_end.month(), dom);
-    if cand2 >= period_start && cand2 <= period_end {
-        return cand2;
-    }
-    if cand2 > period_end {
-        period_end
+    let target = if day_of_month.clamp(1, 31) >= start_dom {
+        clamp_day_in_month(period_start.year(), period_start.month(), dom)
     } else {
-        period_start
-    }
+        let (next_y, next_m) = if period_start.month() == 12 {
+            (period_start.year() + 1, 1)
+        } else {
+            (period_start.year(), period_start.month() + 1)
+        };
+        clamp_day_in_month(next_y, next_m, dom)
+    };
+    target.clamp(period_start, period_end)
 }
 
 /// True if an entry is money spent, for monthly totals and History (PRD Section 8.3).
@@ -162,24 +172,28 @@ pub fn counted_total(entries: &[Entry]) -> i64 {
         .fold(0i64, |acc, e| acc.saturating_add(e.amount))
 }
 
+/// Point-in-time check at `period_end` so versioned rules closed before a cycle ends never
+/// overlap and double-count when `period_start_day` shifts.
+pub fn is_rule_effective_in_period(rule: &RecurringRule, period_end: NaiveDate) -> bool {
+    let pe_s = period_end.format("%Y-%m-%d").to_string();
+    rule.deleted_at.is_none()
+        && rule.is_active
+        && rule.effective_from <= pe_s
+        && rule
+            .effective_until
+            .as_deref()
+            .is_none_or(|end| end >= pe_s.as_str())
+}
+
 /// Compute active fixed bills sum for a period (respects `is_active`, `deleted_at`, `effective_from`, `effective_until`).
 pub fn fixed_bills_total(
-    period_start: NaiveDate,
+    _period_start: NaiveDate,
     period_end: NaiveDate,
     rules: &[RecurringRule],
 ) -> i64 {
-    let ps_s = period_start.format("%Y-%m-%d").to_string();
-    let pe_s = period_end.format("%Y-%m-%d").to_string();
     rules
         .iter()
-        .filter(|r| {
-            r.deleted_at.is_none()
-                && r.is_active
-                && r.effective_from <= pe_s
-                && r.effective_until
-                    .as_deref()
-                    .is_none_or(|end| end >= ps_s.as_str())
-        })
+        .filter(|r| is_rule_effective_in_period(r, period_end))
         .fold(0i64, |acc, r| acc.saturating_add(r.amount.max(0)))
 }
 
@@ -752,8 +766,46 @@ mod tests {
         // End-of-month gap charges at period_end, not nearly a month early at period_start.
         let (ps, pe) = period_bounds(NaiveDate::from_ymd_opt(2026, 2, 10).unwrap(), 31);
         assert_eq!(
-            recurring_charge_date(ps, pe, 28),
+            recurring_charge_date(ps, pe, 31, 28),
             NaiveDate::from_ymd_opt(2026, 2, 27).unwrap()
         );
+    }
+
+    #[test]
+    fn recurring_charge_date_maps_cycles_one_to_one_with_calendar_months() {
+        for year in [2027, 2028] {
+            for start_day in 1..=31 {
+                for dom in 1..=31 {
+                    let mut seen_months = std::collections::HashSet::new();
+                    for month in 1..=12 {
+                        let ps = clamp_day_in_month(year, month, start_day as u32);
+                        let (bounded_ps, bounded_pe) = period_bounds(ps, start_day);
+                        assert_eq!(bounded_ps, ps);
+                        let charge = recurring_charge_date(bounded_ps, bounded_pe, start_day, dom);
+                        assert!(
+                            charge >= bounded_ps && charge <= bounded_pe,
+                            "out of bounds y={year} m={month} start={start_day} dom={dom} charge={charge} [{bounded_ps}..{bounded_pe}]"
+                        );
+                        let key = recurring_charge_month(charge);
+                        assert!(
+                            seen_months.insert(key),
+                            "duplicate charge month y={year} m={month} start={start_day} dom={dom} key={key}"
+                        );
+                    }
+                    assert_eq!(seen_months.len(), 12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_bills_total_does_not_double_count_shifted_rule_versions() {
+        let mut old = mk_rule("v1", 750_000, 28);
+        old.effective_from = "2026-12-01".to_string();
+        old.effective_until = Some("2026-12-24".to_string());
+        let mut new = mk_rule("v2", 800_000, 28);
+        new.effective_from = "2026-12-25".to_string();
+        let (ps, pe) = period_bounds(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap(), 1);
+        assert_eq!(fixed_bills_total(ps, pe, &[old, new]), 800_000);
     }
 }

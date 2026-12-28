@@ -305,18 +305,35 @@ fun SettingsScreen(
 
             // Card 2: Fixed bills
             SettingsCard {
+                val activeFixedTotal = remember(recurringRules) {
+                    recurringRules.filter { it.isActive }.sumOf { it.amount }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Fixed bills",
-                        fontFamily = BricolageGrotesque,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = colors.ink,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Fixed bills",
+                            fontFamily = BricolageGrotesque,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = colors.ink,
+                        )
+                        if (recurringRules.isNotEmpty()) {
+                            Text(
+                                text = if (activeFixedTotal > 0L) {
+                                    "${formatRupiah(activeFixedTotal)}/mo · Deducted from your cap"
+                                } else {
+                                    "All bills paused"
+                                },
+                                fontFamily = PlusJakartaSans,
+                                fontSize = 12.sp,
+                                color = colors.muted,
+                            )
+                        }
+                    }
                     Text(
                         text = "Add bill",
                         fontFamily = PlusJakartaSans,
@@ -340,6 +357,9 @@ fun SettingsScreen(
                     )
                 } else {
                     recurringRules.forEach { rule ->
+                        val ruleStatus = remember(rule, settings.periodStartDay, budget.today) {
+                            formatFixedBillStatus(rule, settings.periodStartDay, budget.today)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -357,11 +377,7 @@ fun SettingsScreen(
                                     color = if (rule.isActive) colors.ink else colors.muted,
                                 )
                                 Text(
-                                    text = if (rule.isActive) {
-                                        "Every ${ordinalDay(rule.dayOfMonth)}"
-                                    } else {
-                                        "Paused · Every ${ordinalDay(rule.dayOfMonth)}"
-                                    },
+                                    text = ruleStatus,
                                     fontFamily = PlusJakartaSans,
                                     fontSize = 12.sp,
                                     color = colors.muted,
@@ -719,6 +735,7 @@ fun SettingsScreen(
     if (showAddRuleDialog || editingRule != null) {
         RecurringRuleDialog(
             existing = editingRule,
+            existingRules = recurringRules,
             onDismiss = {
                 showAddRuleDialog = false
                 editingRule = null
@@ -755,6 +772,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 @Composable
 private fun RecurringRuleDialog(
     existing: RecurringRule?,
+    existingRules: List<RecurringRule>,
     onDismiss: () -> Unit,
     onSave: (name: String, amount: Long, dayOfMonth: Int, isActive: Boolean) -> Unit,
     onDelete: (() -> Unit)?,
@@ -764,6 +782,19 @@ private fun RecurringRuleDialog(
     var amountText by remember { mutableStateOf(existing?.amount?.toString().orEmpty()) }
     var dayText by remember { mutableStateOf((existing?.dayOfMonth ?: 1).toString()) }
     var active by remember { mutableStateOf(existing?.isActive ?: true) }
+    var submitting by remember { mutableStateOf(false) }
+
+    val amt = amountText.toLongOrNull() ?: 0L
+    val dom = dayText.toIntOrNull()
+    val cleanName = name.trim()
+    val isDuplicate = active && cleanName.isNotEmpty() && amt > 0L && dom != null && dom in 1..31 &&
+        existingRules.any { other ->
+            other.id != existing?.id &&
+                other.isActive &&
+                other.name.trim().equals(cleanName, ignoreCase = true) &&
+                other.amount == amt &&
+                other.dayOfMonth == dom
+        }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -786,6 +817,21 @@ private fun RecurringRuleDialog(
                     ThousandsSeparators,
                 )
                 DialogInput("Day of month (1-31)", dayText, { dayText = it.filter { c -> c.isDigit() }.take(2) }, KeyboardType.Number)
+                Text(
+                    text = "Charged once per cycle. Adjusts in shorter months.",
+                    fontFamily = PlusJakartaSans,
+                    fontSize = 12.sp,
+                    color = colors.muted,
+                )
+                if (isDuplicate) {
+                    Text(
+                        text = "This fixed bill already exists.",
+                        fontFamily = PlusJakartaSans,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.over,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -797,14 +843,13 @@ private fun RecurringRuleDialog(
             }
         },
         confirmButton = {
-            val amt = amountText.toLongOrNull() ?: 0L
-            val dom = dayText.toIntOrNull()
-            val canSave = name.isNotBlank() && amt > 0L && dom != null && dom in 1..31
+            val canSave = !submitting && !isDuplicate && cleanName.isNotEmpty() && amt > 0L && dom != null && dom in 1..31
             TextButton(
                 enabled = canSave,
                 onClick = {
-                    if (dom != null && dom in 1..31) {
-                        onSave(name.trim(), amt, dom, active)
+                    if (canSave && dom != null) {
+                        submitting = true
+                        onSave(cleanName, amt, dom, active)
                     }
                 },
             ) {
@@ -871,6 +916,45 @@ private fun formatCyclePreview(startDay: Int, todayIso: String): CyclePreview {
         range = "${start.format(cycleShortFormatter)} – ${end.format(cycleShortFormatter)}",
         endDay = end.dayOfMonth,
     )
+}
+
+internal fun recurringChargeDate(
+    periodStart: LocalDate,
+    periodEnd: LocalDate,
+    periodStartDay: Int,
+    dayOfMonth: Int,
+): LocalDate {
+    val startDom = periodStartDay.coerceIn(1, 31)
+    val dom = dayOfMonth.coerceIn(1, 31)
+    val target = if (dom >= startDom) {
+        periodStart.withDayOfMonth(dom.coerceAtMost(periodStart.lengthOfMonth()))
+    } else {
+        val next = periodStart.withDayOfMonth(1).plusMonths(1)
+        next.withDayOfMonth(dom.coerceAtMost(next.lengthOfMonth()))
+    }
+    return when {
+        target.isBefore(periodStart) -> periodStart
+        target.isAfter(periodEnd) -> periodEnd
+        else -> target
+    }
+}
+
+internal fun formatFixedBillStatus(
+    rule: RecurringRule,
+    periodStartDay: Int,
+    todayIso: String,
+): String {
+    val every = "Every ${ordinalDay(rule.dayOfMonth)}"
+    if (!rule.isActive) return "Paused · $every"
+    val today = runCatching { LocalDate.parse(todayIso) }
+        .getOrDefault(LocalDate.now(app.sisa.tracker.SisaDateFormats.jakartaZone))
+    val (ps, pe) = app.sisa.tracker.sisaCycleBounds(today, periodStartDay)
+    val charge = recurringChargeDate(ps, pe, periodStartDay, rule.dayOfMonth)
+    return when {
+        charge == today -> "Charged today · $every"
+        charge.isBefore(today) -> "Charged ${charge.format(cycleShortFormatter)} · $every"
+        else -> "Due ${charge.format(cycleShortFormatter)} · $every"
+    }
 }
 
 internal fun bufferOptionIndex(bufferPercent: Int): Int {

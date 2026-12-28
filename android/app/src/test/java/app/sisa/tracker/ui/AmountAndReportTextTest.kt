@@ -4,11 +4,15 @@ import androidx.compose.ui.text.AnnotatedString
 import app.sisa.tracker.ui.components.ThousandsSeparators
 import app.sisa.tracker.ui.components.amountDigits
 import app.sisa.tracker.ui.screens.bufferOptionIndex
+import app.sisa.tracker.ui.screens.formatFixedBillStatus
+import app.sisa.tracker.ui.screens.recurringChargeDate
 import app.sisa.tracker.ui.screens.reportSentence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.sisa_core.CategoryTotal
+import uniffi.sisa_core.RecurringRule
+import java.time.LocalDate
 
 class AmountAndReportTextTest {
     @Test
@@ -51,5 +55,30 @@ class AmountAndReportTextTest {
         assertEquals(2, bufferOptionIndex(20))
         assertEquals(1, bufferOptionIndex(-5))
         assertEquals(1, bufferOptionIndex(15))
+    }
+
+    @Test
+    fun fixedBillStatusMatchesCycleChargeDate() {
+        fun mkRule(day: Int, active: Boolean = true) = RecurringRule(
+            id = "r1",
+            userId = "u1",
+            name = "Kos",
+            amount = 750_000L,
+            dayOfMonth = day,
+            categoryId = "bills",
+            isActive = active,
+            effectiveFrom = "2026-12-01",
+            effectiveUntil = null,
+            updatedAt = "2026-12-01T00:00:00Z",
+            deletedAt = null,
+        )
+        assertEquals("Charged today · Every 28th", formatFixedBillStatus(mkRule(28), 25, "2026-12-28"))
+        assertEquals("Charged 26 Dec · Every 26th", formatFixedBillStatus(mkRule(26), 25, "2026-12-28"))
+        assertEquals("Due 1 Jan · Every 1st", formatFixedBillStatus(mkRule(1), 25, "2026-12-28"))
+        assertEquals("Paused · Every 28th", formatFixedBillStatus(mkRule(28, false), 25, "2026-12-28"))
+        assertEquals(
+            LocalDate.of(2027, 3, 29),
+            recurringChargeDate(LocalDate.of(2027, 2, 28), LocalDate.of(2027, 3, 30), 31, 29),
+        )
     }
 }
