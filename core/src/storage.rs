@@ -27,6 +27,9 @@ use crate::parser::{evaluate_voice_candidates_with_matcher, parse_input_with_mat
 
 const SPENT_ON_DATES: &str = "Spent on these dates";
 
+/// Stamp for settings nobody has saved yet, so any real saved value on the server wins the first pull.
+const UNSET_SETTINGS_TS: &str = "1970-01-01T00:00:00.000Z";
+
 /// First day of each period, keyed by day 1 of the calendar month that names it.
 type MonthStarts = HashMap<NaiveDate, NaiveDate>;
 
@@ -306,12 +309,11 @@ impl Store {
                 )
                 .map_err(map_db)?;
         }
-        let now = now_rfc3339();
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO users (id, username, monthly_budget, period_start_day, buffer_percent, updated_at, dirty)
                  VALUES (?1, ?2, NULL, 1, 10, ?3, 0)",
-                params![user_id, username, now],
+                params![user_id, username, UNSET_SETTINGS_TS],
             )
             .map_err(map_db)?;
         for cat in default_categories() {
@@ -3003,6 +3005,43 @@ mod tests {
             ..EntryFilter::default()
         };
         assert!(store.export_xlsx(&none, &sheets, today).is_ok());
+    }
+
+    #[test]
+    fn first_sign_in_adopts_server_settings_older_than_login_time() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("user_a", "a").unwrap();
+        let payload = store.build_sync_payload().unwrap();
+        assert!(
+            payload.settings.is_none(),
+            "untouched defaults are never pushed"
+        );
+
+        let resp = SyncResponse {
+            server_seq: 5,
+            settings: Some(UserSettings {
+                user_id: "user_a".into(),
+                username: "a".into(),
+                monthly_budget: Some(1_500_000),
+                period_start_day: 28,
+                buffer_percent: 20,
+                updated_at: "2026-12-29T06:03:25.491Z".into(),
+            }),
+            period_settings: vec![],
+            category_rules: vec![],
+            entries: vec![],
+            recurring_rules: vec![],
+            no_spend_days: vec![],
+        };
+        let pulled = store
+            .apply_sync_response_for("user_a", &payload, &resp)
+            .unwrap();
+        assert_eq!(pulled, 1);
+
+        let settings = store.get_user_settings().unwrap();
+        assert_eq!(settings.monthly_budget, Some(1_500_000));
+        assert_eq!(settings.period_start_day, 28);
+        assert_eq!(settings.buffer_percent, 20);
     }
 
     #[test]
