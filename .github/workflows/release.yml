@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      code: ${{ steps.version.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Tag must match the app and crate versions
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          APP=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts | head -n1)
+          CODE=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts | head -n1)
+          CRATE=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "$TAG" != "$APP" ] || [ "$TAG" != "$CRATE" ] || [ -z "$CODE" ]; then
+            echo "::error::tag v$TAG, app versionName '$APP' (code '$CODE') and crate version '$CRATE' must all match"
+            exit 1
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  apk:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-ndk and NDK
+        run: |
+          cargo install cargo-ndk --locked
+          sdkmanager "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+      - name: Build Rust libraries & UniFFI Kotlin bindings
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: bash android/build-rust.sh
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          SISA_KEYSTORE_BASE64: ${{ secrets.SISA_KEYSTORE_BASE64 }}
+          SISA_KEYSTORE_PASSWORD: ${{ secrets.SISA_KEYSTORE_PASSWORD }}
+          SISA_KEY_ALIAS: ${{ secrets.SISA_KEY_ALIAS }}
+          SISA_KEY_PASSWORD: ${{ secrets.SISA_KEY_PASSWORD }}
+        run: |
+          umask 077
+          if [ -z "$SISA_KEYSTORE_BASE64" ]; then
+            echo "::error::SISA_KEYSTORE_BASE64 is missing. A release must be signed with the release key."
+            exit 1
+          fi
+          trap 'rm -f app/release.keystore' EXIT
+          printf '%s' "$SISA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > app/release.keystore
+          export SISA_KEYSTORE_FILE="$(pwd)/app/release.keystore"
+          ./gradlew assembleRelease testDebugUnitTest
+      - name: Name the APK and write its checksum
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::$APK was not built. The release APK must be signed."
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" "dist/sisa-${VERSION}.apk"
+          (cd dist && sha256sum "sisa-${VERSION}.apk" > "sisa-${VERSION}.apk.sha256")
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/sisa-${VERSION}.apk" "dist/sisa-${VERSION}.apk.sha256" \
+            --title "Sisa ${VERSION}" \
+            --generate-notes \
+            --verify-tag
+      - name: Server settings for this release
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CODE: ${{ needs.verify.outputs.code }}
+        run: |
+          {
+            echo "Set these in the server .env, then recreate the sisa container:"
+            echo
+            echo '```'
+            echo "SISA_LATEST_VERSION=${VERSION}"
+            echo "SISA_LATEST_VERSION_CODE=${CODE}"
+            echo "SISA_LATEST_APK_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/sisa-${VERSION}.apk"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -107,6 +107,21 @@ SISA_DEFAULT_SERVER_URL="https://sisa.example.com" \
 
 ---
 
+## Releases and App Updates
+
+The app asks your own server for `GET /releases/latest` when it opens (at most every 12 hours) and from **Settings → App updates**. A newer `SISA_LATEST_VERSION_CODE` opens an update sheet with the notes and a download link. **Later** keeps it quiet until an even newer version ships. The app never installs anything itself: the link opens in the browser and Android asks before installing.
+
+Android only installs an update signed with the same key as the installed app. Always publish release-signed APKs.
+
+To cut a release:
+
+1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts` and `version` in `Cargo.toml`. All three must agree with the tag.
+2. Merge to `main`, then push a tag: `git tag v0.2.0 && git push origin v0.2.0`.
+3. `.github/workflows/release.yml` builds the signed APK (using the `SISA_KEYSTORE_*` secrets), attaches it and its SHA-256 to a GitHub release, and prints the three server settings in the run summary.
+4. Put `SISA_LATEST_VERSION`, `SISA_LATEST_VERSION_CODE`, `SISA_LATEST_APK_URL` (and optionally `SISA_LATEST_NOTES`) in the server `.env` and recreate the `sisa` container.
+
+---
+
 ## Self-Hosting
 
 ### Standalone VPS (Docker Compose + Caddy)
