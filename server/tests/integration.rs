@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use sisa_core::models::{AuthSession, Entry, SyncPayload, SyncResponse};
+use sisa_core::models::{
+    AuthSession, CategoryRule, Entry, NoSpendDay, PeriodSetting, RecurringRule, SyncPayload,
+    SyncResponse, UserSettings,
+};
 use sisa_server::auth::hash_token;
 use sisa_server::db::{connect_and_migrate, create_user, import_history_sql, reset_password};
 use sisa_server::routes::{AppState, build_router};
@@ -422,6 +425,253 @@ async fn offline_sync_is_idempotent_lww_and_user_isolated() {
     )
     .unwrap();
     assert!(csv_text2.contains("\"'=SUM(1,2)\""));
+}
+
+async fn post_sync(app: &axum::Router, token: &str, payload: &SyncPayload) -> SyncResponse {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_string(payload).unwrap()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn empty_payload() -> SyncPayload {
+    SyncPayload {
+        since_seq: 0,
+        settings: None,
+        period_settings: vec![],
+        category_rules: vec![],
+        entries: vec![],
+        recurring_rules: vec![],
+        no_spend_days: vec![],
+    }
+}
+
+async fn export_csv_text(app: &axum::Router, token: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/export.csv")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn three_accounts_never_see_or_change_each_other_in_any_table() {
+    let (app, pool) = setup_app().await;
+    let names = [("u1", "alice"), ("u2", "bob"), ("u3", "carol")];
+    let mut sessions = Vec::new();
+    for (id, name) in names {
+        create_user(&pool, id, name, "pass-isolation-123")
+            .await
+            .unwrap();
+        sessions.push(login_token(&app, name, "pass-isolation-123").await);
+    }
+    let (alice, bob, carol) = (&sessions[0], &sessions[1], &sessions[2]);
+    let stamp = |hours: i64| {
+        (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let ts = stamp(1);
+    let ts = ts.as_str();
+
+    let mut alice_push = empty_payload();
+    alice_push.settings = Some(UserSettings {
+        user_id: "u1".into(),
+        username: "alice".into(),
+        monthly_budget: Some(1_500_000),
+        period_start_day: 28,
+        buffer_percent: 20,
+        updated_at: ts.into(),
+    });
+    alice_push.period_settings = vec![PeriodSetting {
+        user_id: "u1".into(),
+        period_start: "2026-12-28".into(),
+        monthly_budget: Some(1_500_000),
+        buffer_percent: 20,
+        period_start_day: 28,
+        updated_at: ts.into(),
+    }];
+    alice_push.category_rules = vec![CategoryRule {
+        user_id: "u1".into(),
+        keyword: "kopi kenangan".into(),
+        category_id: "coffee".into(),
+        updated_at: ts.into(),
+    }];
+    alice_push.entries = vec![Entry {
+        id: "alice-entry".into(),
+        user_id: "u1".into(),
+        name: "Alice private lunch".into(),
+        amount: 42_000,
+        category_id: Some("meal".into()),
+        spent_on: "2026-12-20".into(),
+        recurring_id: None,
+        is_estimate: false,
+        source: "text".into(),
+        created_at: ts.into(),
+        updated_at: ts.into(),
+        deleted_at: None,
+        excluded_from_stats: false,
+    }];
+    alice_push.recurring_rules = vec![RecurringRule {
+        id: "alice-rule".into(),
+        user_id: "u1".into(),
+        name: "Alice rent".into(),
+        amount: 750_000,
+        day_of_month: 1,
+        category_id: Some("bills".into()),
+        is_active: true,
+        effective_from: "2026-12-01".into(),
+        effective_until: None,
+        updated_at: ts.into(),
+        deleted_at: None,
+    }];
+    alice_push.no_spend_days = vec![NoSpendDay {
+        user_id: "u1".into(),
+        day: "2026-12-19".into(),
+        updated_at: ts.into(),
+        deleted_at: None,
+    }];
+    let alice_back = post_sync(&app, &alice.token, &alice_push).await;
+    assert_eq!(alice_back.entries.len(), 1);
+
+    for (other, other_id) in [(bob, "u2"), (carol, "u3")] {
+        let pulled = post_sync(&app, &other.token, &empty_payload()).await;
+        if let Some(own) = &pulled.settings {
+            assert_eq!(own.user_id, other_id, "settings of another account leaked");
+            assert_eq!(own.monthly_budget, None);
+            assert_eq!(own.period_start_day, 1);
+            assert_eq!(own.buffer_percent, 10);
+        }
+        assert!(pulled.period_settings.is_empty(), "period settings leaked");
+        assert!(pulled.category_rules.is_empty(), "category rules leaked");
+        assert!(pulled.entries.is_empty(), "entries leaked");
+        assert!(pulled.recurring_rules.is_empty(), "recurring rules leaked");
+        assert!(pulled.no_spend_days.is_empty(), "no-spend days leaked");
+        let csv = export_csv_text(&app, &other.token).await;
+        assert!(!csv.contains("Alice private lunch"), "export leaked");
+    }
+
+    let later = stamp(2);
+    let later = later.as_str();
+    let mut bob_push = empty_payload();
+    bob_push.settings = Some(UserSettings {
+        user_id: "u1".into(),
+        username: "alice".into(),
+        monthly_budget: Some(1),
+        period_start_day: 1,
+        buffer_percent: 0,
+        updated_at: later.into(),
+    });
+    bob_push.period_settings = vec![PeriodSetting {
+        user_id: "u1".into(),
+        period_start: "2026-12-28".into(),
+        monthly_budget: Some(1),
+        buffer_percent: 0,
+        period_start_day: 1,
+        updated_at: later.into(),
+    }];
+    bob_push.category_rules = vec![CategoryRule {
+        user_id: "u1".into(),
+        keyword: "kopi kenangan".into(),
+        category_id: "transport".into(),
+        updated_at: later.into(),
+    }];
+    bob_push.entries = vec![Entry {
+        id: "alice-entry".into(),
+        user_id: "u1".into(),
+        name: "Hijacked".into(),
+        amount: 1,
+        category_id: None,
+        spent_on: "2026-12-20".into(),
+        recurring_id: None,
+        is_estimate: false,
+        source: "text".into(),
+        created_at: later.into(),
+        updated_at: later.into(),
+        deleted_at: Some(later.into()),
+        excluded_from_stats: true,
+    }];
+    bob_push.recurring_rules = vec![RecurringRule {
+        id: "alice-rule".into(),
+        user_id: "u1".into(),
+        name: "Hijacked".into(),
+        amount: 1,
+        day_of_month: 1,
+        category_id: None,
+        is_active: false,
+        effective_from: "2026-12-01".into(),
+        effective_until: None,
+        updated_at: later.into(),
+        deleted_at: Some(later.into()),
+    }];
+    bob_push.no_spend_days = vec![NoSpendDay {
+        user_id: "u1".into(),
+        day: "2026-12-19".into(),
+        updated_at: later.into(),
+        deleted_at: Some(later.into()),
+    }];
+    post_sync(&app, &bob.token, &bob_push).await;
+
+    let alice_after = post_sync(&app, &alice.token, &empty_payload()).await;
+    assert_eq!(
+        alice_after.settings.unwrap().monthly_budget,
+        Some(1_500_000)
+    );
+    let period = &alice_after.period_settings[0];
+    assert_eq!(period.monthly_budget, Some(1_500_000));
+    assert_eq!(period.buffer_percent, 20);
+    assert_eq!(alice_after.category_rules[0].category_id, "coffee");
+    let entry = &alice_after.entries[0];
+    assert_eq!(entry.name, "Alice private lunch");
+    assert_eq!(entry.amount, 42_000);
+    assert!(entry.deleted_at.is_none());
+    let rule = &alice_after.recurring_rules[0];
+    assert_eq!(rule.name, "Alice rent");
+    assert!(rule.deleted_at.is_none());
+    assert!(alice_after.no_spend_days[0].deleted_at.is_none());
+
+    let bob_after = post_sync(&app, &bob.token, &empty_payload()).await;
+    assert!(bob_after.entries.is_empty());
+    assert!(bob_after.recurring_rules.is_empty());
+    let carol_after = post_sync(&app, &carol.token, &empty_payload()).await;
+    if let Some(own) = &carol_after.settings {
+        assert_eq!(own.user_id, "u3");
+        assert_eq!(own.monthly_budget, None);
+    }
+    assert!(carol_after.period_settings.is_empty());
+    assert!(carol_after.category_rules.is_empty());
+    assert!(carol_after.no_spend_days.is_empty());
+
+    let stray: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM entries WHERE user_id <> 'u1' AND id = 'alice-entry')
+              + (SELECT COUNT(*) FROM recurring_rules WHERE user_id <> 'u1' AND id = 'alice-rule')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stray, 0);
 }
 
 #[tokio::test]
