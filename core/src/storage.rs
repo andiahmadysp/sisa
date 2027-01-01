@@ -301,13 +301,8 @@ impl Store {
         if let Some(prev) = prev_uid
             && prev != user_id
         {
-            // Never reuse the previous account's sync cursor when switching accounts.
-            self.conn
-                .execute(
-                    "DELETE FROM sync_meta WHERE key IN ('server_seq', 'last_synced_at')",
-                    [],
-                )
-                .map_err(map_db)?;
+            // One account per device database: nothing of the previous account may stay behind.
+            self.clear_for_sign_out()?;
         }
         self.conn
             .execute(
@@ -3005,6 +3000,78 @@ mod tests {
             ..EntryFilter::default()
         };
         assert!(store.export_xlsx(&none, &sheets, today).is_ok());
+    }
+
+    #[test]
+    fn signing_in_as_another_account_leaves_nothing_of_the_previous_one() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("user_a", "a").unwrap();
+        store
+            .update_settings(Some(2_000_000), 20, 25, day("2026-12-10"))
+            .unwrap();
+        store
+            .add_entry("Kopi", 18_000, None, "2026-12-10", "text", false)
+            .unwrap();
+        store
+            .save_recurring_rule(
+                None,
+                "Kos",
+                750_000,
+                1,
+                Some("bills".to_string()),
+                true,
+                day("2026-12-10"),
+            )
+            .unwrap();
+        store.mark_no_spend(&["2026-12-09".to_string()]).unwrap();
+        store.set_meta("server_seq", "42").unwrap();
+
+        store.ensure_local_user("user_b", "b").unwrap();
+
+        assert_eq!(store.active_user_id().unwrap(), "user_b");
+        assert!(store.list_active_entries().unwrap().is_empty());
+        assert_eq!(store.get_meta("server_seq").unwrap(), None);
+        let settings = store.get_user_settings().unwrap();
+        assert_eq!(settings.user_id, "user_b");
+        assert_eq!(settings.monthly_budget, None);
+        assert_eq!(settings.period_start_day, 1);
+        assert_eq!(settings.buffer_percent, 10);
+        for table in [
+            "entries",
+            "period_settings",
+            "category_rules",
+            "recurring_rules",
+            "no_spend_days",
+            "categories",
+        ] {
+            let left: i64 = store
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE user_id = 'user_a'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0, "{table} still holds rows of the previous account");
+        }
+        let users_left: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM users WHERE id = 'user_a'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(users_left, 0);
+    }
+
+    #[test]
+    fn signing_in_again_as_the_same_account_keeps_local_data() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ensure_local_user("user_a", "a").unwrap();
+        store
+            .add_entry("Kopi", 18_000, None, "2026-12-10", "text", false)
+            .unwrap();
+        store.ensure_local_user("user_a", "a").unwrap();
+        assert_eq!(store.list_active_entries().unwrap().len(), 1);
     }
 
     #[test]
