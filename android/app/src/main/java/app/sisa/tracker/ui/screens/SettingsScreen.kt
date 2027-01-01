@@ -75,6 +75,7 @@ fun SettingsScreen(
     pendingSyncCount: Long,
     syncStatusMessage: String?,
     updateStatusMessage: String?,
+    updateAvailable: Boolean,
     offlineMode: Boolean,
     onBack: () -> Unit,
     onUpdateBudget: (monthlyCap: Long?, bufferPercent: Int, startDay: Int) -> Unit,
@@ -569,7 +570,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Check",
+                            text = if (updateAvailable) "View" else "Check",
                             fontFamily = PlusJakartaSans,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,

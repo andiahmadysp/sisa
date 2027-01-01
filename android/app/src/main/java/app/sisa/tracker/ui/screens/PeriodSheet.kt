@@ -229,7 +229,7 @@ private fun YearStep(glyph: String, label: String, enabled: Boolean, onClick: ()
 }
 
 @Composable
-private fun QuietButton(
+internal fun QuietButton(
     label: String,
     modifier: Modifier = Modifier,
     glyph: String? = null,
