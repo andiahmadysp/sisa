@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.sisa.tracker.BuildConfig
@@ -30,6 +31,11 @@ data class StoredSession(
     val offlineMode: Boolean,
 )
 
+data class UpdatePrefs(
+    val lastCheckedAtMs: Long,
+    val skippedCode: Long,
+)
+
 /**
  * Stores session credentials encrypted with Google Tink AES-256-GCM backed by Android Keystore.
  * Replaces the deprecated EncryptedSharedPreferences (see docs/research.md).
@@ -41,6 +47,8 @@ class SessionStore(private val context: Context) {
     private val keyServerUrl = stringPreferencesKey("server_url")
     private val keyAskVoice = booleanPreferencesKey("ask_before_saving_voice")
     private val keyOfflineMode = booleanPreferencesKey("offline_mode")
+    private val keyLastUpdateCheck = longPreferencesKey("last_update_check_at")
+    private val keySkippedUpdate = longPreferencesKey("skipped_update_code")
 
     private val aead: Aead by lazy {
         AeadConfig.register()
@@ -120,6 +128,22 @@ class SessionStore(private val context: Context) {
         context.sisaDataStore.edit { prefs ->
             prefs[keyAskVoice] = enabled
         }
+    }
+
+    suspend fun updatePrefs(): UpdatePrefs = withContext(Dispatchers.IO) {
+        val prefs = context.sisaDataStore.data.first()
+        UpdatePrefs(
+            lastCheckedAtMs = prefs[keyLastUpdateCheck] ?: 0L,
+            skippedCode = prefs[keySkippedUpdate] ?: 0L,
+        )
+    }
+
+    suspend fun markUpdateChecked(nowMs: Long) {
+        context.sisaDataStore.edit { prefs -> prefs[keyLastUpdateCheck] = nowMs }
+    }
+
+    suspend fun skipUpdate(code: Long) {
+        context.sisaDataStore.edit { prefs -> prefs[keySkippedUpdate] = code }
     }
 
     suspend fun clearSession() {

@@ -31,6 +31,7 @@ import app.sisa.tracker.ui.screens.HomeScreen
 import app.sisa.tracker.ui.screens.LoginScreen
 import app.sisa.tracker.ui.screens.MonthScreen
 import app.sisa.tracker.ui.screens.SettingsScreen
+import app.sisa.tracker.ui.screens.UpdateSheet
 import app.sisa.tracker.ui.theme.SisaTheme
 import app.sisa.tracker.ui.theme.SisaThemeTokens
 
@@ -240,6 +241,7 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
                 pendingSyncCount = state.home?.pendingSyncCount ?: 0L,
                 syncStatusMessage = state.syncStatusMessage,
                 updateStatusMessage = state.updateStatusMessage,
+                updateAvailable = state.updateAvailable,
                 offlineMode = state.session.offlineMode,
                 onBack = { viewModel.navigate(SisaDestination.HOME) },
                 onUpdateBudget = viewModel::updateBudgetSettings,
@@ -257,6 +259,19 @@ private fun SisaAppRoot(viewModel: MainViewModel) {
                 onSignOut = viewModel::signOut,
             )
         }
+    }
+
+    state.updateOffer?.let { offer ->
+        UpdateSheet(
+            offer = offer,
+            installedVersion = BuildConfig.VERSION_NAME,
+            onUpdate = {
+                viewModel.startUpdate()?.let { intent ->
+                    runCatching { context.startActivity(intent) }
+                }
+            },
+            onLater = viewModel::dismissUpdate,
+        )
     }
 
     state.editingEntry?.let { entry ->

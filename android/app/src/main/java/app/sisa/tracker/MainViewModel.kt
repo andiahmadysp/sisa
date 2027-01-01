@@ -2,11 +2,16 @@ package app.sisa.tracker
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.sisa.tracker.data.SessionStore
 import app.sisa.tracker.data.StoredSession
+import app.sisa.tracker.update.isSafeDownloadUrl
+import app.sisa.tracker.update.isUpdateAvailable
+import app.sisa.tracker.update.shouldAutoCheck
+import app.sisa.tracker.update.shouldShowUpdateNotice
 import app.sisa.tracker.voice.AndroidOnDeviceVoiceRecognizer
 import app.sisa.tracker.voice.VoiceErrorKind
 import app.sisa.tracker.voice.VoiceEvent
@@ -109,9 +114,18 @@ data class SisaUiState(
     val pickingCategory: Boolean = false,
     val syncStatusMessage: String? = null,
     val updateStatusMessage: String? = null,
+    val updateAvailable: Boolean = false,
+    val updateOffer: UpdateOffer? = null,
     val needsMicPermission: Boolean = false,
     val hapticEventId: Long = 0L,
     val hapticKind: HapticKind = HapticKind.NONE,
+)
+
+data class UpdateOffer(
+    val version: String,
+    val versionCode: Long,
+    val notes: String,
+    val downloadUrl: String,
 )
 
 enum class HapticKind {
@@ -179,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 checkVoiceModel()
                 if (!stored.offlineMode && !stored.token.isNullOrBlank()) {
                     syncNow()
+                    checkForUpdatesOnLaunch()
                 }
                 if (pendingSpeakShortcut) {
                     pendingSpeakShortcut = false
@@ -248,6 +263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 checkVoiceModel()
+                checkForUpdatesOnLaunch()
             }.onFailure { err ->
                 _state.update {
                     it.copy(
@@ -968,21 +984,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkForUpdates() {
-        val url = _state.value.session.serverUrl
-        if (url.isBlank()) return
+        viewModelScope.launch { runUpdateCheck(manual = true) }
+    }
+
+    private fun checkForUpdatesOnLaunch() {
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { core.checkLatestRelease(url) } }
-            res.onSuccess { info ->
-                val msg = if (info.versionCode > BuildConfig.VERSION_CODE) {
-                    "Update available: ${info.version}"
-                } else {
-                    "Up to date (${BuildConfig.VERSION_NAME})"
-                }
-                _state.update { it.copy(updateStatusMessage = msg) }
-            }.onFailure {
-                _state.update { it.copy(updateStatusMessage = "Couldn't check updates right now") }
+            val prefs = sessionStore.updatePrefs()
+            if (shouldAutoCheck(prefs.lastCheckedAtMs, System.currentTimeMillis())) {
+                runUpdateCheck(manual = false)
             }
         }
+    }
+
+    private suspend fun runUpdateCheck(manual: Boolean) {
+        val session = _state.value.session
+        if (session.serverUrl.isBlank() || session.offlineMode) return
+        val info = withContext(Dispatchers.IO) {
+            runCatching { core.checkLatestRelease(session.serverUrl) }
+        }.getOrNull()
+        if (info == null) {
+            if (manual) {
+                _state.update { it.copy(updateStatusMessage = "Couldn't check updates right now") }
+            }
+            return
+        }
+        sessionStore.markUpdateChecked(System.currentTimeMillis())
+        val newer = isUpdateAvailable(info.versionCode, BuildConfig.VERSION_CODE)
+        val linked = isSafeDownloadUrl(info.downloadUrl)
+        val skipped = sessionStore.updatePrefs().skippedCode
+        val offer = if (newer && linked && shouldShowUpdateNotice(info.versionCode, skipped, manual)) {
+            UpdateOffer(info.version, info.versionCode, info.notes, info.downloadUrl)
+        } else {
+            null
+        }
+        val message = when {
+            newer && linked -> "Update available: ${info.version}"
+            newer -> "Version ${info.version} is out, no download link yet"
+            else -> "Up to date (${BuildConfig.VERSION_NAME})"
+        }
+        _state.update {
+            it.copy(
+                updateStatusMessage = message,
+                updateAvailable = newer && linked,
+                updateOffer = offer ?: it.updateOffer,
+            )
+        }
+    }
+
+    fun dismissUpdate() {
+        val offer = _state.value.updateOffer ?: return
+        _state.update { it.copy(updateOffer = null) }
+        viewModelScope.launch { sessionStore.skipUpdate(offer.versionCode) }
+    }
+
+    fun startUpdate(): Intent? {
+        val offer = _state.value.updateOffer ?: return null
+        _state.update { it.copy(updateOffer = null) }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(offer.downloadUrl))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
     }
 
     fun exportCsvAsync(onReady: (Intent) -> Unit) {
